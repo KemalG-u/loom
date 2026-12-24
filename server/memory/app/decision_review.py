@@ -78,6 +78,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_people_resolve,
+    held_writes,
     labels,
 )
 from server.memory.app import decisions as svc
@@ -820,6 +821,14 @@ def _check_lock(row: MemoryRow, action: str) -> None:
         assert_unlocked(row, "delete", op=_REVIEW)
 
 
+async def _check_hashed(row: MemoryRow, if_match: str, action: str) -> str:
+    """The checks of an action on the content the caller read; returns its hash."""
+    sha = _check_hash(row, if_match)
+    _check_lock(row, action)
+    await held_writes.refuse_condition_over_held(row)
+    return sha
+
+
 def _note_unread_grant(action: str, why: str, reads: _ReviewReads) -> None:
     """Count the refusal `why` of `action` as the server's when a grant that could not be
     read decided it: the write grant decides a confirm's refusal and a writer_required,
@@ -863,8 +872,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         raise _not_found(input.memory_id)
     action = input.action
     if action in HASHED_ACTIONS:
-        sha = _check_hash(head, input.if_match_sha256)
-        _check_lock(head, action)
+        sha = await _check_hashed(head, input.if_match_sha256, action)
     else:
         sha = served_content_sha256(head.value)
     facts = row_facts(head, current_sha256=sha)
