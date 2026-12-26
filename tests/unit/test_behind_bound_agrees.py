@@ -30,7 +30,7 @@ async def _both(stores: Stores) -> tuple[tuple[str, int | None], tuple[str, int]
     coverage = sync_health.health_rows([src], states, {}, NOW)[src.source_id]
     stores.newest = None
     stores.written.clear()
-    await catalog_stats.refresh(src, now=NOW)
+    await catalog_stats.refresh(src)
     content = stores.clocks()["clocks"]["content"]
     return (coverage.state, coverage.lag_bound_s), (content["state"], content["bound_s"])
 
@@ -92,7 +92,7 @@ async def test_a_channel_failing_after_its_recent_leg_reads_alike_on_card_and_co
     turn.container("C1", name="general", health="ok", synced_through=recent.isoformat())
     turn.container("C2", name="random", health="ok", synced_through=recent.isoformat())
     turn.container("C2", name="random", health="failing", error="http_503")
-    source_sync._record_turn(detail, turn, NOW.isoformat())
+    source_sync._record_turn(detail, turn, NOW.isoformat(), transcribing=False)
     assert (turn.status, detail["last_complete_at"]) == ("ok", stalled)
     stores.detail = detail
     src = source()
@@ -138,7 +138,7 @@ async def test_a_failing_project_holds_a_mirrored_source_s_card_and_coverage_beh
     states = {(src.namespace, src.name): {"detail": json.dumps(written[NS])}}
     coverage = sync_health.health_rows([src], states, {}, NOW)[src.source_id]
     stores.detail = written[mirror]
-    await catalog_stats.refresh(src, now=NOW)
+    await catalog_stats.refresh(src)
     content = stores.clocks()["clocks"]["content"]
     assert (coverage.state, content["state"]) == ("behind", "behind")
     assert coverage.last_synced_at == parse_iso_aware(content["at"]) == lagging

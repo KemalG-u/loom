@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -8,7 +8,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
-import { bindingText, noRecommendationText, percent } from "../../lib/vectorMethods";
+import { bindingText, noRecommendationText, percent, size } from "../../lib/vectorMethods";
 import { Skeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { LoadingSkeleton } from "../../components/ui";
@@ -34,18 +34,6 @@ export function reportState(
   return lines;
 }
 
-/** A byte count in binary units, as the server's estimate words it. */
-function bytes(n: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = n;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${units[unit]}`;
-}
-
 function scopeLabel(scope: string): string {
   if (scope === "") return "Whole namespace";
   if (scope === "mirror") return "Mirrored sources";
@@ -54,7 +42,7 @@ function scopeLabel(scope: string): string {
 
 function cost(e: VectorSearchReportEntry): string {
   if (!e.cost) return "—";
-  return `${bytes(e.cost.memory_bytes)}, ${Math.max(1, Math.round(e.cost.build_seconds / 60))} min`;
+  return `${size(e.cost.memory_bytes)}, ${Math.max(1, Math.round(e.cost.build_seconds / 60))} min`;
 }
 
 function row(e: VectorSearchReportEntry, everyOrg: boolean) {
@@ -73,7 +61,7 @@ function row(e: VectorSearchReportEntry, everyOrg: boolean) {
       label: e.recommended.length ? (
         <span className="font-mono text-xs">{e.recommended.join(", ")}</span>
       ) : (
-        noRecommendationText(e.scope)
+        noRecommendationText(e.scope, e.pending_build, e.graph_refused, e.ivf_refused)
       ),
     },
     { label: cost(e) },
@@ -119,11 +107,15 @@ export default function HealthIndexMethods() {
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
   const [more, setMore] = useState(false);
+  // The Load more in flight: a new selection stops it, so no page of another one is appended.
+  const moreRead = useRef<AbortController | null>(null);
 
   useAbortableEffect(
     (signal, live) => {
+      signal.addEventListener("abort", () => moreRead.current?.abort());
       setPages(null);
       setError(null);
+      setMore(false);
       vectorSearchReport({ org: everyOrg ? null : identity.org, page_size: PAGE_SIZE }, { signal })
         .then((page) => live() && setPages([page]))
         .catch((e) => live() && setError(e));
@@ -132,11 +124,14 @@ export default function HealthIndexMethods() {
   );
 
   const loadMore = (cursor: string) => {
+    const ctl = new AbortController();
+    moreRead.current = ctl;
+    const live = () => !ctl.signal.aborted;
     setMore(true);
-    vectorSearchReport({ org: everyOrg ? null : identity.org, page_size: PAGE_SIZE, cursor })
-      .then((page) => setPages((shown) => [...(shown ?? []), page]))
-      .catch(setError)
-      .finally(() => setMore(false));
+    vectorSearchReport({ org: everyOrg ? null : identity.org, page_size: PAGE_SIZE, cursor }, { signal: ctl.signal })
+      .then((page) => live() && setPages((shown) => [...(shown ?? []), page]))
+      .catch((e) => live() && setError(e))
+      .finally(() => live() && setMore(false));
   };
 
   const toggle = platform && (

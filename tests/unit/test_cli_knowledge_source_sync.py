@@ -9,12 +9,15 @@ from typing import Any
 
 import pytest
 
+from server.cli import _client
 from server.cli import knowledge_source_sync as sync
 from server.cli._client import NOT_APPLIED_LINE
 from server.cli.knowledge_source import UNSERVED_LINE
+from server.knowledge.api.models_catalog import ContractView, KnowledgeSourceRate
+from server.knowledge.api.models_sources import FailedCountsOut, KnowledgeSourceSync
 from tests.unit.cli_notes import NOTED, NOTES, REQUEUED, server_answers
 from tests.unit.clock_fake import ManualClock
-from tests.unit.test_cli_knowledge_source import _run
+from tests.unit.knowledge_source_cli import run_source
 
 Reply = tuple[int, dict[str, Any]]
 INSPECT, SYNC, LIST = (f"knowledge.source.{op}" for op in ("inspect", "sync_now", "list"))
@@ -111,7 +114,7 @@ def _ops(seen: list[tuple[str, dict]]) -> list[str]:
 def _exit(argv: list[str]) -> int | str | None:
     """The exit status of a run, whether the command returned it or the parser exited."""
     try:
-        return _run(argv)
+        return run_source(argv)
     except SystemExit as exited:
         return exited.code
 
@@ -123,7 +126,8 @@ def test_qualify_prints_each_claimed_word_with_its_date_or_reason(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The words print in the contract's order, whatever order the answer holds, and an
-    undeclared word prints nothing."""
+    undeclared word prints nothing. A run that lost a word an earlier run proved asks for
+    another."""
     _clock(monkeypatch)
     words = {
         "list_changes": _word(reason="failed:cursor_gap"),
@@ -138,17 +142,24 @@ def test_qualify_prints_each_claimed_word_with_its_date_or_reason(
         {
             INSPECT: [
                 _inspected(_contract("2026-11-01T00:00:00Z")),
-                _inspected(_contract("2026-12-01T09:30:00Z", words=words)),
+                _inspected(
+                    _contract(
+                        "2026-12-01T09:30:00Z",
+                        words=words,
+                        qualification=_report("2026-12-01T09:30:00Z", requalify=True),
+                    )
+                ),
             ],
             SYNC: [(200, RECORDED)],
         },
     )
-    assert _run(QUALIFY) == 0
+    assert run_source(QUALIFY) == 0
     assert _ops(seen) == ["inspect", "sync_now", "inspect"]
     assert seen[1][1] == {"org": "acme", "namespace": "docs", "name": "decks", "qualify": True}
     assert capsys.readouterr().out.splitlines() == [
         *RECORDED_LINES,
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
+        "requalify: a run lost a word an earlier run proved; qualify again",
         "listing: proven 2026-12-01 (partial)",
         "removal_evidence: proven 2026-12-01",
         "list_changes: failed: cursor_gap",
@@ -162,7 +173,7 @@ def test_qualify_wait_zero_records_and_returns(
 ) -> None:
     clock = _clock(monkeypatch)
     seen = _serve(monkeypatch, {INSPECT: [_inspected(_contract())], SYNC: [(200, RECORDED)]})
-    assert _run([*QUALIFY, "--wait", "0"]) == 0
+    assert run_source([*QUALIFY, "--wait", "0"]) == 0
     assert _ops(seen) == ["inspect", "sync_now"] and clock.sleeps == []
     out = capsys.readouterr().out.splitlines()
     assert out[-1] == f"Qualification requested; {INSPECT_COMMAND} shows the report when it lands."
@@ -174,7 +185,7 @@ def test_qualify_times_out_with_exit_1(
     clock = _clock(monkeypatch)
     same = _inspected(_contract("2026-11-01T00:00:00Z"))
     seen = _serve(monkeypatch, {INSPECT: [same], SYNC: [(200, RECORDED)]})
-    assert _run(QUALIFY) == 1
+    assert run_source(QUALIFY) == 1
     polls = sync.QUALIFY_WAIT_DEFAULT_S // sync.QUALIFY_POLL_S
     assert _ops(seen) == ["inspect", "sync_now"] + ["inspect"] * polls
     assert clock.sleeps == [sync.QUALIFY_POLL_S] * polls
@@ -187,6 +198,29 @@ def test_qualify_times_out_with_exit_1(
     assert "waiting" not in captured.out
 
 
+def test_qualify_reads_within_the_time_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each read of the wait is given the time left to its end, from 5 s, at the read
+    that ends it, up to 90 s, and the last one comes at the end of the wait."""
+    clock = _clock(monkeypatch)
+    same = _inspected(_contract("2026-11-01T00:00:00Z"))
+    seen = _serve(monkeypatch, {INSPECT: [same], SYNC: [(200, RECORDED)]})
+    timeouts: list[float] = []
+    answer = _client._send_once
+
+    def send(req: Any, timeout: float) -> Reply:
+        timeouts.append(timeout)
+        return answer(req, timeout)
+
+    monkeypatch.setattr(_client, "_send_once", send)
+    assert run_source([*QUALIFY, "--wait", "105"]) == 1
+    assert _ops(seen) == ["inspect", "sync_now"] + ["inspect"] * 11
+    assert clock.sleeps == [10] * 10 + [5]
+    assert timeouts[2:] == [90, 85, 75, 65, 55, 45, 35, 25, 15, 5, 5]
+    assert "did not finish within 1 min 45 s" in capsys.readouterr().err
+
+
 def test_qualify_ctrl_c_stops_waiting_with_exit_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -195,7 +229,7 @@ def test_qualify_ctrl_c_stops_waiting_with_exit_1(
         monkeypatch,
         {INSPECT: [_inspected(_contract("2026-11-01T00:00:00Z"))], SYNC: [(200, RECORDED)]},
     )
-    assert _run(QUALIFY) == 1
+    assert run_source(QUALIFY) == 1
     assert _ops(seen) == ["inspect", "sync_now", "inspect"]
     assert capsys.readouterr().err.splitlines()[-1] == (
         f"stopped waiting; the request stays recorded; {INSPECT_COMMAND} shows the report "
@@ -203,21 +237,45 @@ def test_qualify_ctrl_c_stops_waiting_with_exit_1(
     )
 
 
+def test_qualify_keeps_waiting_through_reads_that_may_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A read with no answer, a 429 or a 5xx, as while the server restarts, prints its line
+    once and the wait goes on to the report."""
+    _clock(monkeypatch)
+    unavailable = (503, {"detail": {"code": "UNAVAILABLE", "message": "restarting"}})
+    unanswered = (0, {"detail": "URLError: connection refused"})
+    shed = (429, {"detail": {"code": "RATE_LIMITED", "message": "busy"}})
+    done = _inspected(_contract("2026-12-01T09:30:00Z"))
+    replies = [_inspected(_contract()), unavailable, unanswered, shed, unavailable, done]
+    seen = _serve(monkeypatch, {INSPECT: replies, SYNC: [(200, RECORDED)]})
+    assert run_source(QUALIFY) == 0
+    assert _ops(seen) == ["inspect", "sync_now"] + ["inspect"] * 5
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        WAITING,
+        "knowledge.source.inspect → HTTP 503 UNAVAILABLE: restarting",
+        sync.READ_AGAIN,
+    ]
+    assert captured.out.splitlines()[-1] == "listing: proven 2026-11-30"
+
+
 @pytest.mark.parametrize("as_json", [False, True])
-def test_qualify_a_failed_read_stops_waiting_and_keeps_the_request(
+def test_qualify_a_refused_read_stops_waiting_and_keeps_the_request(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
-    """A read the server refuses mid-wait, such as a 503 while it restarts, ends the wait
-    as Ctrl-C does: its line, then the command that shows the report later."""
+    """A read the server refuses for good mid-wait, such as a source removed meanwhile,
+    ends the wait as Ctrl-C does: its line, then the command that shows the report
+    later."""
     _clock(monkeypatch)
     held = _inspected(_contract("2026-11-01T00:00:00Z"))
-    unavailable = {"detail": {"code": "UNAVAILABLE", "message": "restarting"}}
-    seen = _serve(monkeypatch, {INSPECT: [held, held, (503, unavailable)], SYNC: [(200, RECORDED)]})
-    assert _run([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
+    missing = {"detail": {"code": "NOT_FOUND", "message": "no source decks"}}
+    seen = _serve(monkeypatch, {INSPECT: [held, held, (404, missing)], SYNC: [(200, RECORDED)]})
+    assert run_source([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
     assert _ops(seen) == ["inspect", "sync_now", "inspect", "inspect"]
     captured = capsys.readouterr()
     assert captured.err.splitlines()[-2:] == [
-        "knowledge.source.inspect → HTTP 503 UNAVAILABLE: restarting",
+        "knowledge.source.inspect → HTTP 404 NOT_FOUND: no source decks",
         f"stopped waiting; the request stays recorded; {INSPECT_COMMAND} shows the report "
         "when it lands",
     ]
@@ -239,11 +297,11 @@ def test_qualify_prints_the_notes_of_the_report_it_words(
         monkeypatch,
         {INSPECT: [_inspected(_contract()), (200, {**done[1], **NOTED})], SYNC: [(200, RECORDED)]},
     )
-    assert _run(QUALIFY) == 0
+    assert run_source(QUALIFY) == 0
     assert capsys.readouterr().err.endswith(NOTES)
     native = (200, {**_inspected(_contract(engine="native"))[1], **NOTED})
     _serve(monkeypatch, {INSPECT: [native]})
-    assert _run(QUALIFY) == 0
+    assert run_source(QUALIFY) == 0
     assert capsys.readouterr().err == NOTES
 
 
@@ -278,7 +336,7 @@ def test_qualify_not_applied_exits_1_without_waiting(
             SYNC: [(200, {**RECORDED, "ignored_args": ["qualify"]})],
         },
     )
-    assert _run(QUALIFY) == 1
+    assert run_source(QUALIFY) == 1
     assert _ops(seen) == ["inspect", "sync_now"] and clock.sleeps == []
     captured = capsys.readouterr()
     assert captured.out.splitlines()[0] == "source: decks"
@@ -293,7 +351,7 @@ def test_qualify_json_prints_both_answers_under_their_op_names(
     _clock(monkeypatch)
     done = _inspected(_contract("2026-12-01T09:30:00Z"))
     _serve(monkeypatch, {INSPECT: [_inspected(_contract()), done], SYNC: [(200, RECORDED)]})
-    assert _run([*QUALIFY, "--json"]) == 0
+    assert run_source([*QUALIFY, "--json"]) == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {
         "knowledge.source.sync_now": RECORDED,
@@ -308,7 +366,7 @@ def test_qualify_native_kind_sends_nothing(
     native = _contract(engine="native", spec_digest="")
     native["words"] = {"listing": _word(proven=True), "revisions": _word(reason="no_release_proof")}
     seen = _serve(monkeypatch, {INSPECT: [_inspected(native)]})
-    assert _run(QUALIFY) == 0
+    assert run_source(QUALIFY) == 0
     assert _ops(seen) == ["inspect"]
     assert capsys.readouterr().out.splitlines() == [
         "listing: proven",
@@ -317,25 +375,46 @@ def test_qualify_native_kind_sends_nothing(
     ]
 
 
+@pytest.mark.parametrize("as_json", [False, True])
 def test_qualify_source_without_contract_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
-    seen = _serve(monkeypatch, {INSPECT: [_inspected(None)]})
-    assert _run(QUALIFY) == 1
+    """A contract the server could not read ends the run before anything is asked, with
+    the notes that say why, or with `--json` the answer that holds them."""
+    unread = (200, {**_inspected(None)[1], **NOTED})
+    seen = _serve(monkeypatch, {INSPECT: [unread]})
+    assert run_source([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
     assert _ops(seen) == ["inspect"]
-    assert "nothing was requested" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    line = (
+        "knowledge.source.inspect answered no contract for decks: its card could not be "
+        "read; nothing was requested\n"
+    )
+    if as_json:
+        assert json.loads(captured.out) == {"knowledge.source.inspect": unread[1]}
+        assert captured.err == line
+    else:
+        assert captured.out == "" and captured.err == line + NOTES
 
 
+@pytest.mark.parametrize("as_json", [False, True])
 def test_qualify_refused_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
+    """A refused request prints the server's line; with `--json`, the inspect answer the
+    run did receive."""
     refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "namespace admins only"}}
-    seen = _serve(monkeypatch, {INSPECT: [_inspected(_contract())], SYNC: [(403, refusal)]})
-    assert _run(QUALIFY) == 1
+    inspected = _inspected(_contract())
+    seen = _serve(monkeypatch, {INSPECT: [inspected], SYNC: [(403, refusal)]})
+    assert run_source([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
     assert _ops(seen) == ["inspect", "sync_now"]
-    assert capsys.readouterr().err.splitlines() == [
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
         "knowledge.source.sync_now → HTTP 403 AUTH_INSUFFICIENT: namespace admins only"
     ]
+    assert (json.loads(captured.out) if as_json else captured.out) == (
+        {"knowledge.source.inspect": inspected[1]} if as_json else ""
+    )
 
 
 def test_qualify_on_an_unassigned_source_prints_the_refusal(
@@ -352,7 +431,7 @@ def test_qualify_on_an_unassigned_source_prints_the_refusal(
         }
     }
     seen = _serve(monkeypatch, {INSPECT: [_inspected(_contract())], SYNC: [(422, refusal)]})
-    assert _run(QUALIFY) == 1
+    assert run_source(QUALIFY) == 1
     assert _ops(seen) == ["inspect", "sync_now"] and clock.sleeps == []
     assert capsys.readouterr().err.splitlines() == [
         "knowledge.source.sync_now → HTTP 422 BAD_CONFIG: only a source assigned to a worker "
@@ -382,13 +461,13 @@ def test_qualify_prints_the_link_pattern_check(
             SYNC: [(200, RECORDED)],
         },
     )
-    assert _run(QUALIFY) == 0
+    assert run_source(QUALIFY) == 0
     assert capsys.readouterr().out.splitlines()[-1] == (
         "link_pattern https://tracker.example.com/issue/{id}: failed: link_pattern:no_match "
         "(fixture issue-7.json)"
     )
     # A contract that declares no link pattern prints no such line.
-    assert _run(QUALIFY) == 0
+    assert run_source(QUALIFY) == 0
     assert "link_pattern" not in capsys.readouterr().out
 
 
@@ -420,7 +499,7 @@ def test_qualify_a_revision_prints_its_words_and_whether_it_can_be_approved(
         monkeypatch,
         {INSPECT: [pending, _inspected(_contract(revision=done))], SYNC: [(200, RECORDED)]},
     )
-    assert _run([*QUALIFY, "--profile-digest", REVISION]) == 0
+    assert run_source([*QUALIFY, "--profile-digest", REVISION]) == 0
     assert seen[1][1] | {"qualify": True, "profile_digest": REVISION} == seen[1][1]
     assert capsys.readouterr().out.splitlines() == [
         *RECORDED_LINES,
@@ -448,7 +527,7 @@ def test_qualify_a_revision_prints_its_words_and_whether_it_can_be_approved(
         monkeypatch,
         {INSPECT: [pending, _inspected(_contract(revision=failed))], SYNC: [(200, RECORDED)]},
     )
-    assert _run([*QUALIFY, "--profile-digest", REVISION]) == 0
+    assert run_source([*QUALIFY, "--profile-digest", REVISION]) == 0
     assert capsys.readouterr().out.splitlines()[-2:] == [
         "link_pattern https://wiki.example.com/p/{id}: failed: link_pattern:no_match "
         "(fixture page-2.json)",
@@ -473,7 +552,7 @@ def test_qualify_a_revision_waits_for_that_digest(
             SYNC: [(200, RECORDED)],
         },
     )
-    assert _run([*QUALIFY, "--profile-digest", REVISION]) == 0
+    assert run_source([*QUALIFY, "--profile-digest", REVISION]) == 0
     assert _ops(seen) == ["inspect", "sync_now", "inspect", "inspect"]
     assert f"revision {REVISION}: requested 2026-12-01 09:00 UTC" in capsys.readouterr().out
 
@@ -492,7 +571,7 @@ def test_qualify_with_the_assigned_digest_is_a_plain_qualification(
             SYNC: [(200, RECORDED)],
         },
     )
-    assert _run([*QUALIFY, "--profile-digest", ASSIGNED]) == 0
+    assert run_source([*QUALIFY, "--profile-digest", ASSIGNED]) == 0
     assert seen[1][1]["profile_digest"] == ASSIGNED
     assert capsys.readouterr().out.splitlines() == [
         *RECORDED_LINES,
@@ -514,7 +593,7 @@ def test_profile_digest_not_applied_exits_1_without_waiting(
             SYNC: [(200, {**RECORDED, "ignored_args": ["profile_digest"]})],
         },
     )
-    assert _run([*QUALIFY, "--profile-digest", REVISION]) == 1
+    assert run_source([*QUALIFY, "--profile-digest", REVISION]) == 1
     assert _ops(seen) == ["inspect", "sync_now"] and clock.sleeps == []
     assert capsys.readouterr().err.splitlines() == [
         NOT_APPLIED_LINE.format(fields="profile_digest", then="try again after the upgrade")
@@ -565,7 +644,7 @@ def test_assign_prints_each_revision_refusal_as_served(
     refusal = {"detail": {"code": "BAD_CONFIG", "message": message, "reason": reason}}
     op = "worker_assign_preview" if dry_run else "worker_assign"
     seen = _serve(monkeypatch, {f"knowledge.source.{op}": [(422, refusal)]})
-    assert _run([*ASSIGN, "--dry-run"] if dry_run else ASSIGN) == 1
+    assert run_source([*ASSIGN, "--dry-run"] if dry_run else ASSIGN) == 1
     assert _ops(seen) == [op]
     assert capsys.readouterr().err.splitlines() == [
         f"knowledge.source.{op} → HTTP 422 BAD_CONFIG: {message}"
@@ -579,7 +658,7 @@ def test_retry_sends_the_classes_and_prints_requeued(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     seen = _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, **REQUEUED})]})
-    assert _run([*SYNC_NOW, "--retry", "dependency"]) == 0
+    assert run_source([*SYNC_NOW, "--retry", "dependency"]) == 0
     assert seen == [
         (
             "knowledge.source.sync_now",
@@ -593,12 +672,12 @@ def test_retry_sends_the_classes_and_prints_requeued(
         )
     ]
     assert capsys.readouterr().out.splitlines()[-1] == "requeued: 12 dependency"
-    assert _run([*SYNC_NOW, "--retry", "dependency,item"]) == 0
+    assert run_source([*SYNC_NOW, "--retry", "dependency,item"]) == 0
     assert seen[-1][1]["retry"] == ["dependency", "item"]
     assert capsys.readouterr().out.splitlines()[-1] == "requeued: 0 item, 12 dependency"
     # A mirrored source's answer counts nothing.
     _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, "requeued": None})]})
-    assert _run([*SYNC_NOW, "--retry", "item"]) == 0
+    assert run_source([*SYNC_NOW, "--retry", "item"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "requeued: not counted for this source"
 
 
@@ -618,7 +697,7 @@ def test_a_flag_the_request_does_not_take_exits_2(
     line: str,
 ) -> None:
     seen = _serve(monkeypatch, {SYNC: [(200, RECORDED)]})
-    assert _run([*SYNC_NOW, *flags]) == 2
+    assert run_source([*SYNC_NOW, *flags]) == 2
     assert seen == [] and capsys.readouterr().err.splitlines() == [line]
 
 
@@ -647,7 +726,7 @@ def test_retry_not_applied_exits_1(
 ) -> None:
     """A server a release behind records a plain sync request; the line is printed once."""
     _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, "ignored_args": ["retry"]})]})
-    assert _run([*SYNC_NOW, "--retry", "dependency"]) == 1
+    assert run_source([*SYNC_NOW, "--retry", "dependency"]) == 1
     captured = capsys.readouterr()
     assert "requeued" not in captured.out
     assert captured.err.splitlines() == [
@@ -659,12 +738,12 @@ def test_sync_now_json_prints_the_answer(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, **REQUEUED})]})
-    assert _run([*SYNC_NOW, "--retry", "dependency", "--json"]) == 0
+    assert run_source([*SYNC_NOW, "--retry", "dependency", "--json"]) == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {**REQUESTED, **REQUEUED} and captured.err == ""
     # Not applied: the answer whole, then the line, and 1.
     _serve(monkeypatch, {SYNC: [(200, {**REQUESTED, "ignored_args": ["retry"]})]})
-    assert _run([*SYNC_NOW, "--retry", "dependency", "--json"]) == 1
+    assert run_source([*SYNC_NOW, "--retry", "dependency", "--json"]) == 1
     captured = capsys.readouterr()
     assert json.loads(captured.out)["ignored_args"] == ["retry"]
     assert captured.err.startswith("not applied by this server: retry;")
@@ -677,47 +756,68 @@ def _entry(name: str, **over: Any) -> dict[str, Any]:
     return {"name": name, "kind": "gdrive", "sync": {"last_synced_at": ""}} | over
 
 
+def _health(**counts: int) -> dict[str, Any]:
+    """A `knowledge.source.list` entry's sync state as the server serves it, with its
+    health, its success age and bound and its failed items."""
+    return KnowledgeSourceSync(
+        last_synced_at="2026-12-13T15:05:00Z",
+        health="behind",
+        last_success_age_s=11100,
+        lag_bound_s=7200,
+        failed_counts=FailedCountsOut(**counts),
+    ).model_dump(mode="json")
+
+
 def test_list_prints_contract_and_health_lines_only_when_served(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The entries are the served models' dumps, so a field renamed on the server fails
+    here rather than turning a line off."""
     words = {
         "listing": _word(proven=True, at="2026-12-01T09:30:00Z"),
         "list_changes": _word(proven=True, at="2026-12-01T09:30:00Z"),
         "removal_evidence": _word(reason="failed:cursor_gap"),
         "live_ops": _word(),
     }
-    contract = _contract(
-        "2026-12-01T09:30:00Z",
-        words=words,
-        link_pattern={
-            "pattern": "https://wiki.example.com/p/{id}",
-            "proven": False,
-            "proven_at": None,
-            "reason": "link_pattern:no_match (fixture page-2.json)",
-        },
-        revision=_revision(None),
-    )
-    health = {
-        "last_synced_at": "2026-12-13T15:05:00Z",
-        "health": "behind",
-        "last_success_age_s": 11100,
-        "lag_bound_s": 7200,
-        "failed_counts": {"item": 3, "dependency": 12, "queued": 5},
-    }
+    contract = ContractView.model_validate(
+        _contract(
+            "2026-12-01T09:30:00Z",
+            words=words,
+            link_pattern={
+                "pattern": "https://wiki.example.com/p/{id}",
+                "proven": False,
+                "proven_at": None,
+                "reason": "link_pattern:no_match (fixture page-2.json)",
+            },
+            revision=_revision(None),
+        )
+    ).model_dump(mode="json")
+    # No declared word, a run that lost a word, and a revision ready for approval.
+    lost = ContractView.model_validate(
+        _contract(
+            "2026-12-01T09:30:00Z",
+            words={},
+            qualification=_report("2026-12-01T09:30:00Z", requalify=True),
+            revision=_revision("2026-12-01T09:40:00Z"),
+        )
+    ).model_dump(mode="json")
+    paused = KnowledgeSourceRate(state="paused", paused_until="2026-12-13T16:00:00Z")
     served = {
         "sources": [
-            _entry("wiki", contract=contract, sync=health, rate={"paused_until": ""}),
             _entry(
-                "drive",
-                sync={**health, "failed_counts": {"item": 0, "dependency": 0, "queued": 0}},
-                rate={"paused_until": "2026-12-13T16:00:00Z"},
+                "wiki",
+                contract=contract,
+                sync=_health(item=3, dependency=12, queued=5),
+                rate=KnowledgeSourceRate().model_dump(mode="json"),
             ),
+            _entry("drive", sync=_health(), rate=paused.model_dump(mode="json")),
+            _entry("tracker", contract=lost),
             # An older server's entry: no contract and no health.
             _entry("notes"),
         ]
     }
     _serve(monkeypatch, {LIST: [(200, served)]})
-    assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    assert run_source(["list", "--namespace", "docs", "--org", "acme"]) == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out) == served
     assert captured.err.splitlines() == [
@@ -725,6 +825,8 @@ def test_list_prints_contract_and_health_lines_only_when_served(
         "removal_evidence (cursor_gap); declared live_ops; link pattern failed: "
         "link_pattern:no_match (fixture page-2.json); revision bbbbbbbbbbbb not approvable "
         "(revision_unqualified)",
+        "tracker: contract: no capability word declared; requalify; revision bbbbbbbbbbbb "
+        "approvable",
         "wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min "
         "(bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued",
         "drive: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min "
@@ -753,7 +855,7 @@ def test_the_container_behind_longest_is_named_with_or_without_health(
         ]
     }
     _serve(monkeypatch, {LIST: [(200, served)]})
-    assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    assert run_source(["list", "--namespace", "docs", "--org", "acme"]) == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out) == served
     line = "health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h)"
@@ -779,12 +881,12 @@ def test_an_op_the_server_does_not_route_names_itself_and_exits_1(
         }
     }
     _serve(monkeypatch, {SYNC: [(404, unknown)]})
-    assert _run(SYNC_NOW) == 1
+    assert run_source(SYNC_NOW) == 1
     assert capsys.readouterr().err.splitlines()[-1] == UNSERVED_LINE.format(
         op="knowledge.source.sync_now"
     )
     _serve(monkeypatch, {SYNC: [(404, {"detail": "Not Found"})]})
-    assert _run(SYNC_NOW) == 1
+    assert run_source(SYNC_NOW) == 1
     assert capsys.readouterr().err.splitlines() == [
         "knowledge.source.sync_now → HTTP 404 Not Found",
         UNSERVED_LINE.format(op="knowledge.source.sync_now"),
@@ -792,7 +894,7 @@ def test_an_op_the_server_does_not_route_names_itself_and_exits_1(
     # A Loom refusal that names a missing source is no missing route.
     missing = {"detail": {"code": "NOT_FOUND", "message": "no source decks"}}
     _serve(monkeypatch, {SYNC: [(404, missing)]})
-    assert _run(SYNC_NOW) == 1
+    assert run_source(SYNC_NOW) == 1
     assert capsys.readouterr().err.splitlines() == [
         "knowledge.source.sync_now → HTTP 404 NOT_FOUND: no source decks"
     ]
@@ -813,6 +915,6 @@ def test_a_word_with_control_characters_is_printed_escaped(
             SYNC: [(200, RECORDED)],
         },
     )
-    assert _run(QUALIFY) == 0
+    assert run_source(QUALIFY) == 0
     out = capsys.readouterr().out
     assert "\x1b" not in out and "listing: failed: \\x1b[2Jcleared" in out

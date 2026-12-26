@@ -1,19 +1,31 @@
 """The method thresholds of each vector class: the rows of one scope past which a scan of
 it no longer meets the search latency bar.
 
-The scan threshold (`scan_rows`) is that of a codes-first scan, the exact threshold
-(`exact_rows`) that of a full-precision one. Every report of a class against its
-threshold reads these numbers, so a scope told to move at the threshold is measured at
-the same size. The levels the threshold watch's last pass found are kept here for the
+The scan threshold (`scan_rows`) is that of a codes-first scan of the coded copy, the
+exact threshold (`exact_rows`) that of a full-precision one. Clustering an `ivf` copy,
+the probe clamp of an `ivf` read and every report of a class against its threshold read
+these numbers, so a scope told to move at the threshold is clustered and measured at the
+same size. The levels the threshold watch's last pass found are kept here for the
 gauges.
 """
 
 from __future__ import annotations
 
-from typing import NamedTuple
+import time
+from dataclasses import dataclass, field
+from typing import Final
 
 from server.core.vectors.index.classes import VectorClass
 from server.settings import settings
+
+# Three of the threshold watch's intervals: a watch with no completed pass since reads as
+# stale, and a process whose passes stopped completing stops reporting its last levels.
+FRESH_S: Final = 900.0
+
+
+def setting(cls: VectorClass) -> str:
+    """The name of the setting that holds the scan threshold of `cls`."""
+    return f"vector_method_threshold_{cls}"
 
 
 def scan_rows(cls: VectorClass) -> int:
@@ -56,7 +68,8 @@ def exact_rows(cls: VectorClass) -> int:
     raise ValueError(f"unknown vector class {cls!r}")
 
 
-class Levels(NamedTuple):
+@dataclass(frozen=True)
+class Levels:
     """What the threshold watch's last pass in this process found, for the gauges: the
     largest share and the rows by (class, serving method), and the scopes whose graph is
     not helping by class."""
@@ -64,16 +77,20 @@ class Levels(NamedTuple):
     share: dict[tuple[str, str], float]
     rows: dict[tuple[str, str], int]
     not_helping: dict[str, int]
+    at: float = field(default_factory=time.monotonic)
 
 
-_levels: list[Levels | None] = [None]
+_levels: Levels | None = None
 
 
 def record_levels(levels: Levels | None) -> None:
     """Keep the levels of this process's last pass; None when its pass stood aside for
     another process's lease, so only the lease holder reports."""
-    _levels[0] = levels
+    global _levels
+    _levels = levels
 
 
 def levels() -> Levels | None:
-    return _levels[0]
+    """The levels of this process's last pass, while it completed one within `FRESH_S`."""
+    found = _levels
+    return found if found is not None and time.monotonic() - found.at < FRESH_S else None

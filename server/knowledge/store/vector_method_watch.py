@@ -13,7 +13,7 @@ watch, under its lease, through core's state module (`write_report_slots`).
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
@@ -31,18 +31,20 @@ MEMORY_STATE: Final = "loom.memory_vector_state"
 THRESHOLD: Final = "threshold"
 NOT_HELPING: Final = "not_helping"
 WATCH_ACTOR: Final = "vector_method_watch"
-# Each size read scans the key columns of every org's rows: it stays in the background.
-_SIZE_SETTINGS: Final[dict[str, Any]] = {"max_execution_time": 60, "max_threads": 2, "priority": 10}
+# Each size read scans the key columns of every org's rows, and the watch's live chunk
+# count (`vector_index.live_chunks`) one namespace's chunks: they stay in the background.
+SIZE_SETTINGS: Final[dict[str, Any]] = {"max_execution_time": 60, "max_threads": 2, "priority": 10}
 # The scope a base table's rows belong to: memory facts by their own scope, memory chunks
 # as `chunks`, every other table namespace-wide.
 _SCOPE_OF: Final[Mapping[str, str]] = {
     "loom.memory_embeddings": "toString(scope)",
     "loom.memory_chunks": "'chunks'",
 }
-# The graph tables a scope serving `hnsw` reads, with the scope of their rows.
-GRAPH_TABLES: Final[Mapping[VectorClass, tuple[str, str]]] = {
-    "documents": ("loom.chunk_vectors", "''"),
-    "memory": ("loom.memory_vectors", "toString(scope)"),
+# The scope of the rows of each class's graph table, the `ClassTables.graph` of its first
+# base table, which a scope serving `hnsw` reads.
+_GRAPH_SCOPE_OF: Final[Mapping[VectorClass, str]] = {
+    "documents": "''",
+    "memory": "toString(scope)",
 }
 
 
@@ -71,12 +73,22 @@ def _graph_sql(table: str, scope: str) -> str:
     )
 
 
-# Every vector leg of the window, by org and leg note.
+# The leg notes of each ledger row of the window that noted a vector leg, of one stream:
+# only the key the count reads, never the whole args map.
+_LEGS_OF: Final = (
+    "SELECT org, args['out_vector_legs'] AS legs FROM {table} "
+    "WHERE ts >= now64(3) - toIntervalSecond({{window:UInt32}}) "
+    "AND mapContains(args, 'out_vector_legs')"
+)
+# Every vector leg of the window, by org and leg note, from both streams of the ledger: a
+# request that read a mirror files its row in `loom.agent_events_private`.
 LEDGER_LEGS_SQL: Final = (
-    "SELECT org, leg, count() AS reads FROM loom.agent_events "
-    "ARRAY JOIN JSONExtract(args['out_vector_legs'], 'Array(String)') AS leg "
-    "WHERE ts >= now64(3) - toIntervalSecond({window:UInt32}) "
-    "AND mapContains(args, 'out_vector_legs') GROUP BY org, leg"
+    "SELECT org, leg, count() AS reads FROM ("
+    + " UNION ALL ".join(
+        _LEGS_OF.format(table=t) for t in ("loom.agent_events", "loom.agent_events_private")
+    )
+    + ") ARRAY JOIN JSONExtract(legs, 'Array(String)') AS leg "
+    "GROUP BY org, leg"
 )
 # The write-time conflict check's p95 wall time of each namespace in the window, from the
 # `conflict` stage memory.set marks.
@@ -104,6 +116,9 @@ class Sized(NamedTuple):
     namespace: str
     scope: str
     rows: int
+    # Whether the table has a graph table (`ClassTables.graph`): memory's `chunks` scope
+    # has none, so no graph can serve it.
+    graphed: bool
 
 
 class Graph(NamedTuple):
@@ -124,29 +139,20 @@ class SlotRow(NamedTuple):
     written_at: datetime
 
 
-class SlotWrite(NamedTuple):
-    """One state row the watch writes."""
-
-    cls: VectorClass
-    org: str
-    namespace: str
-    slot: str
-    value: str
-    detail: dict[str, Any]
-
-
 async def scope_rows(*, ch: _CHClient | None = None) -> list[Sized]:
     """The physical rows of every scope of every vector base table. A class of several
     tables takes the rows of its largest one: a search's scan reads one table at a time."""
     client = ch or _default_client()
-    largest: dict[tuple[VectorClass, str, str, str], int] = {}
+    largest: dict[tuple[VectorClass, str, str, str], Sized] = {}
     for cls, tables in CLASS_TABLES.items():
         for spec in tables:
             sql = _size_sql(spec.base, _SCOPE_OF.get(spec.base, "''"))
-            for r in await client.query_all(sql, settings=_SIZE_SETTINGS):
+            for r in await client.query_all(sql, settings=SIZE_SETTINGS):
                 key = (cls, str(r["org"]), str(r["namespace"]), str(r["scope"]))
-                largest[key] = max(largest.get(key, 0), int(r["rows"]))
-    return [Sized(*key, rows) for key, rows in largest.items()]
+                rows = int(r["rows"])
+                if key not in largest or largest[key].rows < rows:
+                    largest[key] = Sized(*key, rows, bool(spec.graph))
+    return list(largest.values())
 
 
 async def graph_rows(
@@ -155,8 +161,9 @@ async def graph_rows(
     """The rows and active parts of every scope's graph, by (class, org, namespace, scope)."""
     client = ch or _default_client()
     out: dict[tuple[VectorClass, str, str, str], Graph] = {}
-    for cls, (table, scope) in GRAPH_TABLES.items():
-        for r in await client.query_all(_graph_sql(table, scope), settings=_SIZE_SETTINGS):
+    for cls, scope in _GRAPH_SCOPE_OF.items():
+        table = CLASS_TABLES[cls][0].graph[0]
+        for r in await client.query_all(_graph_sql(table, scope), settings=SIZE_SETTINGS):
             key = (cls, str(r["org"]), str(r["namespace"]), str(r["scope"]))
             out[key] = Graph(int(r["rows"]), int(r["parts"]))
     return out
@@ -165,7 +172,7 @@ async def graph_rows(
 async def ledger_legs(*, window_s: int, ch: _CHClient | None = None) -> list[tuple[str, str, int]]:
     """Every (org, leg note, reads) of the window."""
     rows = await (ch or _default_client()).query_all(
-        LEDGER_LEGS_SQL, {"window": window_s}, settings=_SIZE_SETTINGS
+        LEDGER_LEGS_SQL, {"window": window_s}, settings=SIZE_SETTINGS
     )
     return [(str(r["org"]), str(r["leg"]), int(r["reads"])) for r in rows]
 
@@ -176,7 +183,7 @@ async def conflict_p95(
     """The conflict check's p95 milliseconds of each (org, namespace) that wrote in the
     window."""
     rows = await (ch or _default_client()).query_all(
-        CONFLICT_P95_SQL, {"window": window_s}, settings=_SIZE_SETTINGS
+        CONFLICT_P95_SQL, {"window": window_s}, settings=SIZE_SETTINGS
     )
     return {(str(r["org"]), str(r["namespace"])): float(r["conflict_p95_ms"]) for r in rows}
 
@@ -208,7 +215,8 @@ async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -
     client = ch or _default_client()
     where = "" if org is None else " AND org = {org:String}"
     params = {} if org is None else {"org": org}
-    tables = [MEMORY_STATE] if pg.enabled() else [MEMORY_STATE, CHUNK_STATE]
+    chunks_in_pg = index_state.in_postgres(DOCUMENT_INDEX)
+    tables = [MEMORY_STATE] if chunks_in_pg else [MEMORY_STATE, CHUNK_STATE]
     rows: list[SlotRow] = []
     for table in tables:
         sql = (
@@ -216,7 +224,7 @@ async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -
             f"FROM {table} FINAL WHERE {_SLOT_TERM}{where}"
         )
         rows += [_slot_row(r) for r in await client.query_all(sql, params)]
-    if pg.enabled():
+    if chunks_in_pg:
         if org is None:
             found = await pg.fetch(_PG_SLOTS)
         elif pg.unstorable(org):
@@ -227,46 +235,43 @@ async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -
     return rows
 
 
-async def scope_slots(
-    org: str, namespace: str, cls: VectorClass, scope: str, *, ch: _CHClient | None = None
+async def namespace_slots(
+    org: str,
+    namespace: str,
+    classes: Collection[VectorClass],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[VectorClass, list[SlotRow]]:
+    """The threshold and not-helping rows of every scope of each of `classes` in one
+    namespace, by class: one read of each state table that holds their slots."""
+    by_class: dict[str, list[SlotRow]] = {cls: [] for cls in classes}
+    for table in dict.fromkeys(state_table(cls) for cls in classes):
+        for r in await _namespace_rows(table, org, namespace, ch):
+            # `<kind>/<class>/<scope>`: a class holds no `/`.
+            if (held := by_class.get(r.slot.split("/", 2)[1])) is not None:
+                held.append(r)
+    return {cls: by_class[cls] for cls in classes}
+
+
+async def _namespace_rows(
+    table: str, org: str, namespace: str, ch: _CHClient | None
 ) -> list[SlotRow]:
-    """The threshold and not-helping rows of one scope."""
-    names = [slot(THRESHOLD, cls, scope), slot(NOT_HELPING, cls, scope)]
-    table = state_table(cls)
-    if table == CHUNK_STATE and pg.enabled():
-        if pg.unstorable([org, namespace, *names]):
+    """Every threshold and not-helping row of one namespace in one state table."""
+    if table == CHUNK_STATE and index_state.in_postgres(DOCUMENT_INDEX):
+        if pg.unstorable([org, namespace]):
             return []
-        found = await pg.fetch(
-            "SELECT org, namespace, slot, value, detail, written_at FROM loom.chunk_vector_state "
-            "WHERE org = $1 AND namespace = $2 AND slot = ANY($3::text[])",
-            org,
-            namespace,
-            names,
-        )
+        found = await pg.fetch(_PG_SLOTS + " AND org = $1 AND namespace = $2", org, namespace)
         return [_slot_row(r) for r in found]
     sql = (
         f"SELECT org, namespace, slot, value, detail, written_at FROM {table} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND slot IN {slots:Array(String)}"
+        f"WHERE {_SLOT_TERM} AND org = {{org:String}} AND namespace = {{ns:String}}"
     )
-    params = {"org": org, "ns": namespace, "slots": names}
+    params = {"org": org, "ns": namespace}
     return [_slot_row(r) for r in await (ch or _default_client()).query_all(sql, params)]
 
 
-async def write_slots(writes: Sequence[SlotWrite], *, ch: _CHClient | None = None) -> None:
+async def write_slots(rows: Sequence[ReportSlot], *, ch: _CHClient | None = None) -> None:
     """Write each slot row to its class's state table."""
-    for spec, cls_rows in (
-        (MEMORY_INDEX, [w for w in writes if w.cls == "memory"]),
-        (DOCUMENT_INDEX, [w for w in writes if w.cls != "memory"]),
-    ):
-        rows = [
-            ReportSlot(
-                w.org,
-                w.namespace,
-                w.cls,
-                w.slot,
-                w.value,
-                json.dumps(w.detail, sort_keys=True, separators=(",", ":")),
-            )
-            for w in cls_rows
-        ]
-        await index_state.write_report_slots(spec, rows, actor=WATCH_ACTOR, ch=ch)
+    for spec, memory in ((MEMORY_INDEX, True), (DOCUMENT_INDEX, False)):
+        mine = [r for r in rows if (r.vector_class == "memory") == memory]
+        await index_state.write_report_slots(spec, mine, actor=WATCH_ACTOR, ch=ch)

@@ -266,5 +266,5 @@ def test_a_mirrored_source_s_namespace_row_reads_from_its_containers_time() -> N
 def test_an_n1_turn_leaves_containers_as_stored() -> None:
     stored = {"C1": _entry(synced=EARLIER, name="design")}
     detail: dict[str, Any] = {"containers": stored}
-    source_sync._record_turn(detail, source_sync.TurnResult(), STAMP)
+    source_sync._record_turn(detail, source_sync.TurnResult(), STAMP, transcribing=False)
     assert detail["containers"] == stored
