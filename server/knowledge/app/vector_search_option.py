@@ -707,8 +707,9 @@ async def _refused(
     """Each of `scopes`' refusals, by method, as the set answers them: a method this
     release does not serve for the class (`methods.SERVED`), and a graph or clusters the
     deployment or the namespace refuses now (`rules.refusal`), clusters while the scope's
-    graph may be in place. A class that serves no graph or clusters reads no deployment
-    state, and one that serves no clusters no index state."""
+    graph may be in place, then at budget 0 any graph or clusters (`_budget_refusal`).
+    A class that serves no graph or clusters reads no deployment state, and one that
+    serves no clusters no index state."""
     served = methods.SERVED[cls]
     unserved: dict[str, str] = {
         m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
@@ -717,6 +718,8 @@ async def _refused(
     if not indexed:
         return dict.fromkeys(scopes, unserved)
     facts = await reads.facts()
+    # Budget 0 refuses every graph and router a set queues, of any size.
+    off = rules.SWITCHED_OFF if reads.weight is not None and reads.weight.limit == 0 else ""
     spec = state_spec(cls)
     out: dict[str, dict[str, str]] = {}
     for scope in scopes:
@@ -727,7 +730,9 @@ async def _refused(
             else False
         )
         out[scope] = unserved | {
-            m: text for m in indexed if (text := rules.refusal(facts, m, graph_in_place=graph))
+            m: text
+            for m in indexed
+            if (text := rules.refusal(facts, m, graph_in_place=graph) or off)
         }
     return out
 
