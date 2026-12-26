@@ -1,7 +1,7 @@
 """A source's state notices, as the pure rule decides them: a notice state per status, one
-notice per move into or out of a failing state, none for a turn that neither failed nor
-synced, a transition sent within the spacing not sent again, and the record of sent
-transitions pruned to the spacing."""
+notice per move into or out of a failing state, none for a turn a limit stopped before it
+listed or wrote a document, a transition sent within the spacing not sent again, and the
+record of sent transitions pruned to the spacing."""
 
 from __future__ import annotations
 
@@ -40,14 +40,40 @@ def test_a_governance_block_reads_blocked_whatever_the_turn_left() -> None:
     "detail",
     [
         {"status": "rate_limited"},
-        {"status": "upstream_budget_unavailable"},
+        {"status": "upstream_budget_unavailable", "documents_seen": 0, "changed": 0},
         # A worker source's turn its upstream rate-limited ends `failed` with the reason;
         # it waits out the limit as a native `rate_limited` turn does.
         {"status": "failed", "reason": "rate_limited"},
+        {"status": "failed", "reason": "rate_limited", "counts": {"listed": 0, "uploaded": 0}},
     ],
 )
-def test_a_turn_that_neither_failed_nor_synced_has_no_notice_state(detail: Any) -> None:
+def test_a_turn_a_limit_stopped_before_it_listed_or_wrote_has_no_notice_state(
+    detail: Any,
+) -> None:
     assert notice_state(detail) is None
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"status": "rate_limited", "documents_seen": 20, "changed": 0},
+        {"status": "rate_limited", "documents_seen": 0, "changed": 5},
+        {"status": "upstream_budget_unavailable", "documents_seen": 20, "changed": 3},
+        {"status": "failed", "reason": "rate_limited", "counts": {"listed": 20}},
+        {"status": "failed", "reason": "rate_limited", "counts": {"uploaded": 5}},
+    ],
+)
+def test_a_turn_a_limit_stopped_after_it_listed_or_wrote_reads_ok(detail: Any) -> None:
+    """The upstream answered the turn before the limit stopped it: it synced, partly."""
+    assert notice_state(detail) == "ok"
+
+
+def test_a_failing_sources_turn_that_wrote_before_a_limit_sends_its_recovery() -> None:
+    detail: dict[str, Any] = {}
+    _write(detail, "failed", T0)
+    detail["changed"] = 5
+    back = _write(detail, "rate_limited", T0 + timedelta(seconds=SPACING_S + 1))
+    assert back is not None and (back.previous, back.state) == ("failed", "ok")
 
 
 def test_a_worker_sources_turn_that_failed_for_another_reason_is_failing() -> None:
@@ -55,8 +81,9 @@ def test_a_worker_sources_turn_that_failed_for_another_reason_is_failing() -> No
 
 
 def test_an_upstream_that_alternates_failures_and_limits_sends_one_notice() -> None:
-    """A rate-limited or budget-unavailable turn between two failed ones is no recovery,
-    across spacings too: the record stays `failed` until a turn syncs."""
+    """A rate-limited or budget-unavailable turn that listed nothing between two failed
+    ones is no recovery, across spacings too: the record stays `failed` until a turn
+    syncs."""
     detail: dict[str, Any] = {}
     statuses = ["failed", "rate_limited", "failed", "upstream_budget_unavailable", "failed"]
     notices = [

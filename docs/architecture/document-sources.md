@@ -3924,12 +3924,15 @@ writes sends nothing from this one (`source_notices.record`).
   governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
   when the source synced or its failure was cleared: never run or cleared, ok, importing,
   provider removed. A move between two failing statuses is a transition too. A turn that
-  neither failed nor synced has no notice state: rate-limited (a worker source's `failed`
-  turn with reason `rate_limited` too) or budget unavailable. It sends nothing and leaves
-  the record as it is, so a failing source whose upstream answers a rate limit between
-  two failures sends no recovery. A status outside `sync_health.KNOWN`, which a newer
-  build wrote during a rolling upgrade, does the same, so an older replica never reads a
-  newer failing status as a recovery.
+  a rate limit or an unanswered budget store stopped (`rate_limited` or
+  `upstream_budget_unavailable`, and a worker source's `failed` turn with reason
+  `rate_limited`) reads `ok` when it listed or wrote a document first (`documents_seen` or
+  `changed`, a worker commit's `counts.listed` or `counts.uploaded`): the upstream
+  answered it. One that listed and wrote nothing has no notice state. It sends nothing
+  and leaves the record as it is, so a failing source whose first call meets a rate limit
+  between two failures sends no recovery. A status outside `sync_health.KNOWN`, which a
+  newer build wrote during a rolling upgrade, does the same, so an older replica never
+  reads a newer failing status as a recovery.
 - **Where.** The writes that end a turn or edit a status record the notice in the detail
   they write (`source_notices.Notices.recorded`): a native turn's `_write_state`, a worker
   source's commit and `edit_sync_detail`. The record is made inside the sources lease,
@@ -3946,7 +3949,10 @@ writes sends nothing from this one (`source_notices.record`).
 - **The record.** The detail keeps `notified: {state, at, sent}`, the state the last
   notice was sent for, written in the same version as the status it describes. Each
   write compares its notice state with `notified.state` (`ok` when there is none), not
-  with the previous status, so a move that one write held back is sent by the next.
+  with the previous status, so a move that one write held back is sent by the next. An
+  older build writes the key back as it read it and sends nothing, so a status it writes
+  during a rolling upgrade is sent by this build's next write (rule 22 of
+  [rolling upgrades](rolling-upgrades.md)).
 - **The window.** `sent` maps each transition (`ok>failed`) to when it was last sent. A
   transition sent within `source_probe_interval_seconds` is not sent again and leaves the
   record as it was, so a flapping source sends at most one notice of each direction per

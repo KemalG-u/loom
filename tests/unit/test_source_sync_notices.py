@@ -116,15 +116,28 @@ def test_a_turn_that_fails_an_ok_source_sends_one_notice_after_its_write(
 def test_a_failing_sources_turn_that_sent_nothing_is_no_recovery(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced, held: str
 ) -> None:
-    """A turn its upstream budget paused or could not draw on synced nothing: between two
-    failed turns, each past the spacing, it sends no recovery and the next failure no new
-    failure. The turn that syncs sends the recovery."""
+    """A turn its upstream budget paused or could not draw on before it listed anything
+    synced nothing: between two failed turns, each past the spacing, it sends no recovery
+    and the next failure no new failure. The turn that syncs sends the recovery."""
     src = _added(fake, monkeypatch, announced)
     clock = iter(T0 + timedelta(seconds=(SPACING_S + 1) * n) for n in range(9))
     monkeypatch.setattr(source_notices, "utc_now", lambda: next(clock))
     asyncio.run(source_sync._write_state(src, {}, _turn("failed")))
     for status in (held, "failed", held, "ok"):
         asyncio.run(source_sync._write_state(src, fake.states[NAME], _turn(status)))
+    assert _states(announced) == [("ok", "failed"), ("failed", "ok")]
+
+
+def test_a_failing_sources_turn_that_wrote_before_its_limit_sends_the_recovery(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
+) -> None:
+    """The upstream answered the turn until a rate limit stopped it: it synced, partly,
+    and ends the failure."""
+    src = _added(fake, monkeypatch, announced)
+    asyncio.run(source_sync._write_state(src, {}, _turn("failed")))
+    turn = _turn("rate_limited")
+    turn.documents_seen, turn.changed = 20, 5
+    asyncio.run(source_sync._write_state(src, fake.states[NAME], turn))
     assert _states(announced) == [("ok", "failed"), ("failed", "ok")]
 
 
@@ -277,8 +290,8 @@ def test_a_rate_limited_commit_sends_nothing(
     world: _World, announced: _Announced, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A worker source's rate-limited turn ends `failed` with the reason and waits out the
-    limit: no notice, as for a native turn that reads `rate_limited`, and no recovery of
-    a failing source."""
+    limit: one that listed nothing sends no notice, as for a native turn that reads
+    `rate_limited`, and no recovery of a failing source."""
     world.assign()
     monkeypatch.setattr(source_notices, "utc_now", lambda: world.now)
     _done(_claim().claim, listing="partial", error="rate_limited")
@@ -288,6 +301,18 @@ def test_a_rate_limited_commit_sends_nothing(
         _sync_now()
         _done(_claim().claim, listing="partial", error=error)
     assert _states(announced) == [("ok", "failed")]
+
+
+def test_a_rate_limited_commit_that_listed_documents_ends_the_failure(
+    world: _World, announced: _Announced
+) -> None:
+    world.assign()
+    _done(_claim().claim, listing="partial", error="upstream_unavailable")
+    world.tick(SPACING_S + 1)
+    _sync_now()
+    counts = {"listed": 20, "uploaded": 5}
+    _done(_claim().claim, listing="partial", error="rate_limited", counts=counts)
+    assert _states(announced) == [("ok", "failed"), ("failed", "ok")]
 
 
 @pytest.mark.parametrize("status", sorted(FAILING))

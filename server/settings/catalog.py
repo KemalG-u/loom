@@ -3567,7 +3567,9 @@ class KnowledgeSettings(BaseModel):
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
     # Seconds within which a document source's state notice (source.state_changed) of one
-    # transition, such as ok to failed, is not sent again, however often the source flaps.
+    # transition, such as ok to failed, is not sent again, however often the source flaps,
+    # except a worker source's move into a status that waits for a person, which is sent
+    # at once.
     source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's

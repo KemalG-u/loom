@@ -459,13 +459,18 @@ in ClickHouse as before.
     migration 410 (`SOURCE_NOTICE_MIGRATION`, `machines.fleet_at`), which adds the
     outbox's `source_id`, `source_state` and `previous_state` columns, and N-1 refuses
     the type as invalid input (422 `VALIDATION_FAILED`); the memory events alone
-    register on either build. N-1 inserts memory rows that leave the three columns
-    empty, and its delivery worker selects its own columns. Before a rollback to N-1,
-    remove every webhook whose only event is `source.state_changed`, whose pending
-    events are then never sent, and register every webhook that names it beside memory
-    events again with those memory events alone and let its pending source events go
-    out: N-1's `webhook.list` cannot answer a webhook that names the type, and its
-    worker would send a source row in the memory event's body.
+    register on either build. N-1 inserts memory rows that leave the three columns empty,
+    and its delivery worker selects its own columns. N records the last notice it sent in
+    the source's sync detail, under `notified`; N-1 writes that key back as it read it,
+    as it does every detail key it does not know, and sends no notice, so a status N-1
+    writes during the rollout is sent by N's next write of the source's state, which
+    compares with the record. A rollback leaves the key in place, and N-1 ignores it.
+    Before a rollback to N-1, remove every webhook whose only event is
+    `source.state_changed`, whose pending events are then never sent, and register every
+    webhook that names it beside memory events again with those memory events alone and
+    let its pending source events go out: N-1's `webhook.list` cannot answer a webhook
+    that names the type, and its worker would send a source row in the memory event's
+    body.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the

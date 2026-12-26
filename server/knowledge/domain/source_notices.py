@@ -1,20 +1,22 @@
 """A source's state notices: one `source.state_changed` per move into or out of a failing
 state. Pure: no I/O.
 
-A source's notice state is its shown status (`sync_of_state`, so a governance block reads
-`blocked`) when that status is failing (`sync_health.FAILING`), and `ok` when the source
-synced or its failure was cleared. A turn that neither failed nor synced (it waited out a
-rate limit, or the budget store did not answer) has none, so a failing source's
-rate-limited turn is no recovery; nor has a status this build does not know, which a newer
-build wrote. Both send nothing and leave the record to the next status that has one. The
-sync detail keeps the state the last notice was sent for, `notified: {state, at, sent}`,
-written with the status it describes, so each write compares with it and not with the
-previous status: a write that changed a status without a notice is caught up by the next
-write that sends one. A transition sent within the spacing is not sent again, which holds
-a flapping source to one notice each way per spacing; its state is left as it was, so the
-first write after the spacing catches up. A move into a state that starts no turn until a
-person acts is sent within the spacing too: no write follows it to catch it up, and only
-the person's act can end it, so it cannot flap.
+A source's notice state is its shown status (`sync_of_state`, so a governance block
+reads `blocked`) when that status is failing (`sync_health.FAILING`), and `ok` when the
+source synced or its failure was cleared. A turn stopped by a rate limit, or by a budget
+store that did not answer, is `ok` when it listed or wrote a document first: the
+upstream answered it. One that listed and wrote nothing has none, so a failing source
+whose first call meets a rate limit is no recovery; nor has a status this build does not
+know, which a newer build wrote. Both send nothing and leave the record to the next
+status that has one. The sync detail keeps the state the last notice was sent for,
+`notified: {state, at, sent}`, written with the status it describes, so each write
+compares with it and not with the previous status: a write that changed a status without
+a notice is caught up by the next write that sends one. A transition sent within the
+spacing is not sent again, which holds a flapping source to one notice each way per
+spacing; its state is left as it was, so the first write after the spacing catches up. A
+move into a state that starts no turn until a person acts is sent within the spacing
+too: no write follows it to catch it up, and only the person's act can end it, so it
+cannot flap.
 """
 
 from __future__ import annotations
@@ -29,8 +31,8 @@ from server.knowledge.domain.sources import BUDGET_UNAVAILABLE, sync_of_state
 from server.knowledge.domain.sync_health import FAILING, KNOWN
 
 OK: Final = "ok"
-# The statuses of a turn that neither failed nor synced: it waited out a rate limit, or
-# the budget store did not answer, and sent nothing.
+# The statuses of a native turn stopped by a rate limit, or by a budget store that did
+# not answer: it sent nothing more, and may have listed and written documents first.
 _HELD: Final = frozenset({"rate_limited", BUDGET_UNAVAILABLE})
 # The sync detail key of the last notice: {state, at, sent}, `sent` mapping each
 # "<previous>><state>" transition to the time it was last sent.
@@ -47,14 +49,25 @@ class Notice:
 
 def notice_state(detail: dict[str, Any]) -> str | None:
     """The shown status when it is failing, else "ok": a never-run or cleared, ok,
-    importing or provider-removed status. None, which leaves the record as it is, for a
-    turn that neither failed nor synced (a rate-limited or budget-unavailable turn, and a
-    worker source's rate-limited turn, `source_worker_schedule.rate_limited`) and for a
-    status this build does not know (`sync_health.KNOWN`)."""
+    importing or provider-removed status, and a rate-limited or budget-unavailable turn
+    that listed or wrote a document (a worker source's rate-limited turn,
+    `source_worker_schedule.rate_limited`, by its commit's `counts`). None, which leaves
+    the record as it is, for such a turn that listed and wrote nothing, and for a status
+    this build does not know (`sync_health.KNOWN`)."""
     status: str = sync_of_state(detail).get("status", "")
-    if status not in KNOWN or status in _HELD or rate_limited(status, detail.get("reason")):
+    if status not in KNOWN:
         return None
+    if status in _HELD:
+        return OK if _counted(detail, "documents_seen", "changed") else None
+    if rate_limited(status, detail.get("reason")):
+        counts = detail.get("counts")
+        return OK if isinstance(counts, dict) and _counted(counts, "listed", "uploaded") else None
     return status if status in FAILING else OK
+
+
+def _counted(counts: dict[str, Any], *keys: str) -> bool:
+    """Whether any of `keys` counts a document."""
+    return any(isinstance(n := counts.get(k), int) and n > 0 for k in keys)
 
 
 def noted(

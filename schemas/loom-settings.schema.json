@@ -8538,7 +8538,7 @@
           "maximum": 86400,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds within which a document source's state notice (source.state_changed) of one transition, such as ok to failed, is not sent again, however often the source flaps."
+          "description": "Seconds within which a document source's state notice (source.state_changed) of one transition, such as ok to failed, is not sent again, however often the source flaps, except a worker source's move into a status that waits for a person, which is sent at once."
         },
         "sql_surface_pg_ca_pem": {
           "default": "",
