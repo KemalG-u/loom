@@ -158,16 +158,33 @@ def scope_name(scope: dict[str, Any]) -> str:
     return scope.get("label") or scope.get("scope") or "whole namespace"
 
 
+def follows_unbuilt(scope: dict[str, Any]) -> bool:
+    """Whether a scope follows a class default of a graph or clusters, which no build
+    reads: its phase says `queued` for a build that begins only once the method is set
+    for it, whatever reason the server gives for its scan. The dashboard's
+    `followsUnbuilt` is tested against the same scopes."""
+    return (
+        scope.get("source") == "default"
+        and scope["configured"] in ("hnsw", "ivf")
+        and scope["phase"] == "queued"
+    )
+
+
 def scope_line(scope: dict[str, Any]) -> str:
-    """`<scope>: configured <m>; serving <m>[, <n> clusters]; <phase>[ <p>%]`."""
+    """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]]`, with no
+    phase for a scope that follows a default no build reads (`follows_unbuilt`), whose
+    sentence under the line says why it is scanned, as the dashboard's state does."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"
+    line = f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}"
+    if follows_unbuilt(scope):
+        return line
     word = PHASE_TEXT.get(scope["phase"], scope["phase"])
     phase = word[:1].lower() + word[1:]
     if scope.get("progress") is not None:
         phase += f" {scope['progress']}%"
-    return f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}; {phase}"
+    return f"{line}; {phase}"
 
 
 def _figures(scope: dict[str, Any]) -> list[str]:

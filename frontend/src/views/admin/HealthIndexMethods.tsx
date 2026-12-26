@@ -9,10 +9,10 @@ import { useIdentity, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
 import {
-  CLASS_LABEL,
-  METHOD_LABEL,
-  METHOD_SHORT,
   bindingText,
+  classLabel,
+  methodLabel,
+  methodWord,
   noRecommendationText,
   percent,
   scopeLabel,
@@ -55,9 +55,9 @@ function cost(e: VectorSearchReportEntry): string {
 function MethodCell({ e }: { e: VectorSearchReportEntry }) {
   return (
     <span className="whitespace-normal">
-      {METHOD_LABEL[e.configured]}
+      {methodLabel(e.configured)}
       {e.serving !== e.configured && (
-        <span className="block text-xs text-text-muted">{`Serving ${METHOD_SHORT[e.serving]}`}</span>
+        <span className="block text-xs text-text-muted">{`Serving ${methodWord(e.serving)}`}</span>
       )}
     </span>
   );
@@ -83,18 +83,18 @@ function row(e: VectorSearchReportEntry, everyOrg: boolean, org: string, home: s
   const cells = [
     ...(everyOrg ? [{ label: e.org }] : []),
     { label: <span className="font-mono text-xs">{e.label || e.namespace}</span> },
-    { label: CLASS_LABEL[e.vector_class] },
+    { label: classLabel(e.vector_class) },
     // The entry's label names its namespace (`repository@branch`), shown in the column before.
     { label: scopeLabel({ scope: e.scope }) },
     { label: <MethodCell e={e} />, overflowMode: "wrap" as const },
-    { label: bindingText(e.binding, e.share, METHOD_SHORT[e.serving], e.filtered_share) },
+    { label: bindingText(e.binding, e.share, methodWord(e.serving), e.filtered_share) },
     { label: <span className="tabular-nums">{percent(e.scan_cpu_share)}%</span> },
     { label: <span className="tabular-nums">{Math.round(e.projected_p95_ms)} ms</span> },
     { label: <span className="tabular-nums">{Math.round(e.cpu_ms_per_search)} ms</span> },
     { label: e.filtered_share === null ? "—" : `${percent(e.filtered_share)}%` },
     {
       label: e.recommended.length
-        ? e.recommended.map((m) => METHOD_LABEL[m]).join(", ")
+        ? e.recommended.map(methodLabel).join(", ")
         : noRecommendationText(e.scope, e.pending_build, e.graph_refused, e.ivf_refused),
     },
     { label: cost(e) },
