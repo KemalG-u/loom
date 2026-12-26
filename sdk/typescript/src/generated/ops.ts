@@ -14722,7 +14722,7 @@ export interface KnowledgeSourceSync {
   extract_error?: string;
   /** Only for a source assigned to a worker subject with identity_stream on: its identity turns, which read its users and groups; null for every other source. */
   identities?: KnowledgeSourceIdentities | null;
-  /** Slack and Linear only: the source's channels or projects, each with its own health, failing and behind first, at most 50; none for a mirrored source. */
+  /** Slack, Linear and GitHub only: the source's channels, projects or repositories, each with its own health, failing and behind first, at most 50; none for a mirro */
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
@@ -14882,11 +14882,11 @@ export interface KnowledgeSourceIdentities {
 }
 
 export interface KnowledgeSourceContainer {
-  /** The channel's or project's id. */
+  /** The channel's or project's id; a repository's <owner>/<name>. */
   id: string;
-  /** The channel's name; a Linear project's id, since its turn reads no name. */
+  /** The channel's name or the repository's <owner>/<name>; a Linear project's id, since its turn reads no name. */
   name?: string;
-  /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, shared externally, archived, deleted or left), which never holds the source behind. */
+  /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, shared externally, archived, deleted, left, or withdrawn from the app's installation) */
   health: "ok" | "failing" | "rate_limited" | "no_access" | "stopped";
   /** A fixed code of why it is not ok, never the upstream's text; empty when ok. */
   error?: string;
@@ -15680,6 +15680,8 @@ export interface OrgSourceRow {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
   last_good_pass?: KnowledgeSourcePass[];
+  /** The channel, project or repository past the row's `lag_bound_s` longest, as knowledge.source.list's `sync.lagging_container` names it (a Linear project by its i */
+  lagging_container?: string;
 }
 
 export interface OrgLiveRow {

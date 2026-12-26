@@ -9,24 +9,33 @@ import {
 import { ListTime } from "../../components/ui/ListTime";
 import { SectionHeading } from "../../components/ui";
 
+// What a kind's containers are called, the heading's word and the caption's; a channel
+// for any kind not named here.
+const CONTAINER_WORDS: Record<string, { one: string; many: string }> = {
+  linear: { one: "Project", many: "Projects" },
+  github: { one: "Repository", many: "Repositories" },
+};
+const CHANNEL_WORDS = { one: "Channel", many: "Channels" };
+
 /**
- * A Slack or Linear source's channels or projects, each with its own health, the time
- * every change in it before is in Loom, the code of why it is not ok and its documents
- * given up. The server lists failing and behind ones first and at most 50; a line says how
- * many it left out. Nothing renders for a source without containers or an older server.
+ * A Slack, Linear or GitHub source's channels, projects or repositories, each with its own
+ * health, the time every change in it before is in Loom, the code of why it is not ok and
+ * its documents given up. The server lists failing and behind ones first and at most 50; a
+ * line says how many it left out. Nothing renders for a source without containers or an
+ * older server.
  */
 export function Containers({ detail }: { detail: KnowledgeSourceDetail }) {
   const containers = detail.sync.containers ?? [];
   if (containers.length === 0) return null;
   const total = Math.max(detail.sync.containers_total ?? 0, containers.length);
-  const linear = detail.kind === "linear";
+  const words = CONTAINER_WORDS[detail.kind] ?? CHANNEL_WORDS;
   const more = containersShownLine(containers.length, total);
   return (
     <section className="space-y-2">
-      <SectionHeading label={linear ? "Project health" : "Channel health"} level={4} count={total} />
+      <SectionHeading label={`${words.one} health`} level={4} count={total} />
       <div className="rounded-lg border border-border overflow-x-auto">
         <table className="native-table text-sm">
-          <caption className="sr-only">{`${linear ? "Projects" : "Channels"} of ${detail.name}`}</caption>
+          <caption className="sr-only">{`${words.many} of ${detail.name}`}</caption>
           <thead>
             <tr>
               <th scope="col">Name</th>

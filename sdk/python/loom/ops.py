@@ -29787,7 +29787,7 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
 
 
 class KnowledgeSourceContainer(TypedDict, total=False):
-    "One container of a source: a Slack channel or a Linear project."
+    "One container of a source: a Slack channel, a Linear project or a GitHub repository."
 
     id: Required[str]
     name: NotRequired[str]
@@ -30401,6 +30401,7 @@ class OrgSourceRow(TypedDict, total=False):
     last_full_at: NotRequired[str]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    lagging_container: NotRequired[str]
 
 
 class OrgLiveRow(TypedDict, total=False):

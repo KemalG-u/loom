@@ -19,7 +19,7 @@ import pytest
 from server.core.datetimes import parse_iso_aware
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import revalidation, source_sync
-from server.knowledge.domain import failures, kinds
+from server.knowledge.domain import failures, kinds, source_containers
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -522,6 +522,107 @@ def test_the_sync_block_shows_each_repository(world: _World, hub: FakeGitHub) ->
     assert [r["repository"] for r in shown] == [API, WEB]
     assert shown[0]["status"] == "ok" and shown[0]["documents"] == 1
     assert shown[0]["stamp"] == "2026-01-01T00:09:00.000Z"
+
+
+def _containers(world: _World) -> dict[str, Any]:
+    return _detail(world)["containers"]
+
+
+def test_each_repository_is_a_container_synced_through_the_start_of_its_listing(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(API, 1, updated=10)
+    _sync()
+    containers, states = _containers(world), _repositories(world)
+    assert set(containers) == {API, WEB}
+    for key in (API, WEB):
+        entry = containers[key]
+        assert (entry["name"], entry["health"], entry["error"]) == (key, "ok", "")
+        assert entry["synced_through"] == states[key]["listed_at"] != ""
+    assert _detail(world)["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("answer", "health", "error"),
+    [
+        (httpx.Response(502), "no_access", "http_502"),
+        (
+            httpx.Response(403, headers={"x-ratelimit-remaining": "0", "retry-after": "120"}),
+            "rate_limited",
+            "rate_limited",
+        ),
+    ],
+)
+def test_a_repository_that_fails_keeps_its_time_and_the_one_the_turn_did_not_reach_its_own(
+    world: _World, hub: FakeGitHub, answer: httpx.Response, health: str, error: str
+) -> None:
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=10)
+    _sync()
+    before = _containers(world)
+    hub.queue(f"/repos/{API}/issues", answer)
+    _sync()
+    entry = _containers(world)[API]
+    assert (entry["health"], entry["error"], entry["failures"]) == (health, error, 1)
+    assert entry["synced_through"] == before[API]["synced_through"]
+    if health == "rate_limited":
+        # The limit ended the turn before acme/web: its entry stands as recorded.
+        assert _containers(world)[WEB] == before[WEB]
+    else:
+        assert _containers(world)[WEB]["synced_through"] > before[WEB]["synced_through"]
+
+
+def test_a_renamed_repository_s_container_names_the_code_and_not_the_new_name(
+    world: _World, hub: FakeGitHub
+) -> None:
+    _sync()
+    hub.repos["acme/new"] = hub.repos.pop(API)
+    hub.issues["acme/new"] = hub.issues.pop(API)
+    _sync()
+    entry = _containers(world)[API]
+    assert (entry["health"], entry["error"]) == ("no_access", "renamed")
+
+
+def test_a_withdrawn_repository_is_a_stopped_container_that_holds_the_source_behind_no_more(
+    world: _World, hub: FakeGitHub
+) -> None:
+    _sync()
+    hub.repos[WEB].installed = False
+    _sync()
+    containers = _containers(world)
+    assert (containers[WEB]["health"], containers[WEB]["error"]) == ("stopped", "withdrawn")
+    assert source_containers.synced_through(containers) == parse_iso_aware(
+        containers[API]["synced_through"]
+    )
+
+
+def test_a_repository_removed_from_the_items_is_no_container_while_its_issues_retire(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.issue(WEB, 2, updated=10)
+    _sync()
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    _sync()
+    # Its state entry stays a turn longer; the source's containers drop it at once.
+    assert WEB in _repositories(world) and set(_containers(world)) == {API}
+
+
+def test_a_waiting_issue_holds_its_repository_s_time_and_a_given_up_one_counts_under_it(
+    world: _World, hub: FakeGitHub
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    hub.comment(API, 1, body="Seen again.")
+    hub.queue("/graphql", httpx.Response(502))
+    _sync()
+    entry = _containers(world)[API]
+    assert (entry["health"], entry["synced_through"], entry["failing_items"]) == ("ok", "", 0)
+    # Refused: given up at once, so the listing reaches its end and the time moves.
+    hub.queue("/graphql", httpx.Response(200, json={"errors": [{"type": "NOT_FOUND"}]}))
+    _sync()
+    entry = _containers(world)[API]
+    assert entry["synced_through"] == _repositories(world)[API]["listed_at"] != ""
+    assert (entry["failing_items"], entry["failing_item_ids"]) == (1, ["acme/api#1"])
 
 
 def _listings(hub: FakeGitHub, full_name: str) -> list[str]:

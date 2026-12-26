@@ -19,7 +19,8 @@ same source's `knowledge.source.list` entry answers the caller of its listings: 
 first and last complete listing, the current listing's progress and the last good
 passes, read only for the rows a page keeps, with one `source_passes.coverage` read per
 namespace of them; pass records that cannot be read leave the rate and the passes out,
-noted `passes_unread`.
+noted `passes_unread`. It names the container its source lags in as that entry does,
+against the row's own bound (`lagging_container`).
 
 A synced call may filter by `kinds`, which the registry read applies, and by `states`,
 which each row's state decides: a filtered page reads at most `SCAN_PAGES` pages of
@@ -59,6 +60,7 @@ from server.knowledge.api.models_source_health import (
     SourceListOrgOutput,
 )
 from server.knowledge.app import source_passes, sources, sync_health
+from server.knowledge.domain import source_containers
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
@@ -260,6 +262,15 @@ async def _judged(
             # As `sync_of` reads it: none for a record this build cannot read.
             probe=sync.get("probe"),
             last_success_age_s=success_age_s(s, details[s.source_id], h, now),
+            # Judged as knowledge.source.list judges it; none where its readers are shown
+            # no containers (a mirrored, assigned or worker source).
+            lagging_container=source_containers.lagging(
+                details[s.source_id].get(source_containers.CONTAINERS),
+                lag_bound_s=h.lag_bound_s,
+                now=now,
+            )
+            if sync.get("containers_total")
+            else "",
         )
         kept.append(_Kept(s, details[s.source_id], sync, row))
     return kept

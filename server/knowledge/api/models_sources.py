@@ -1762,20 +1762,26 @@ class KnowledgeSourceApiVersionHeld(BaseModel):
 
 
 class KnowledgeSourceContainer(BaseModel):
-    """One container of a source: a Slack channel or a Linear project.
+    """One container of a source: a Slack channel, a Linear project or a GitHub repository.
 
     It keeps its own health and synced-through time, so its failure holds it alone."""
 
-    id: str = Field(..., max_length=CONTAINER_ID_MAX, description="The channel's or project's id.")
+    id: str = Field(
+        ...,
+        max_length=CONTAINER_ID_MAX,
+        description="The channel's or project's id; a repository's <owner>/<name>.",
+    )
     name: str = Field(
         default="",
         max_length=CONTAINER_NAME_MAX,
-        description="The channel's name; a Linear project's id, since its turn reads no name.",
+        description="The channel's name or the repository's <owner>/<name>; a Linear "
+        "project's id, since its turn reads no name.",
     )
     health: ContainerHealth = Field(
         ...,
         description="ok, failing, rate_limited, no_access, or stopped: no longer read (private, "
-        "shared externally, archived, deleted or left), which never holds the source behind.",
+        "shared externally, archived, deleted, left, or withdrawn from the app's "
+        "installation), which never holds the source behind.",
     )
     error: str = Field(
         default="",
@@ -2464,8 +2470,9 @@ class KnowledgeSourceSync(BaseModel):
     containers: list[KnowledgeSourceContainer] = Field(
         default_factory=list,
         max_length=CONTAINERS_SHOWN_MAX,
-        description="Slack and Linear only: the source's channels or projects, each with its "
-        "own health, failing and behind first, at most 50; none for a mirrored source.",
+        description="Slack, Linear and GitHub only: the source's channels, projects or "
+        "repositories, each with its own health, failing and behind first, at most 50; none "
+        "for a mirrored source.",
     )
     containers_total: int = Field(
         default=0,

@@ -2683,12 +2683,12 @@ describe("a source's containers", () => {
     failing_items: 0,
     failing_item_ids: [],
   });
-  const open = (containers: KnowledgeSourceContainer[], total: number) => {
+  const open = (containers: KnowledgeSourceContainer[], total: number, kind = "linear") => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       name: "tracker",
-      kind: "linear",
-      config: { project_ids: containers.map((c) => c.id) },
+      kind,
+      config: kind === "linear" ? { project_ids: containers.map((c) => c.id) } : {},
       sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
     });
     return render(
@@ -2727,6 +2727,20 @@ describe("a source's containers", () => {
     expect(row).toHaveTextContent("1 given up: doc-1");
     expect(screen.getByText("Showing 50 of 73 containers; failing and behind first")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a code host's repositories are called channels or projects, or a repository
+  // is named by anything but its owner and name.
+  it("calls a code host's containers its repositories, each by its owner and name", async () => {
+    const api_ = { ...entry(0), id: "acme/api", name: "acme/api" };
+    const web = { ...entry(1), id: "acme/web", name: "acme/web", health: "no_access", error: "http_502" };
+    open([web, api_], 2, "github");
+    const table = await screen.findByRole("table", { name: "Repositories of tracker" });
+    expect(screen.getByRole("heading", { name: /^Repository health/ })).toBeInTheDocument();
+    const row = within(table).getByText("acme/web").closest("tr")!;
+    expect(row).toHaveTextContent("No access");
+    expect(row).toHaveTextContent("http_502");
+    expect(within(table).getByText("acme/api").closest("tr")).toHaveTextContent("OK");
   });
 
   // Fails when a table that lists every container still says some are left out, or when

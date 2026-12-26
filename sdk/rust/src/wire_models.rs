@@ -79971,6 +79971,8 @@ pub struct OrgSourceRow {
     pub progress: Option<KnowledgeSourceProgress>,
     #[serde(default = "default_org_source_row_last_good_pass")]
     pub last_good_pass: Vec<KnowledgeSourcePass>,
+    #[serde(default = "default_org_source_row_lagging_container")]
+    pub lagging_container: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176370,6 +176372,9 @@ fn default_org_source_row_progress() -> Option<KnowledgeSourceProgress> {
 }
 fn default_org_source_row_last_good_pass() -> Vec<KnowledgeSourcePass> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_source_row_lagging_container() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_source_list_org_output_sources() -> Vec<OrgSourceRow> {
     serde_json::from_str("[]").expect("schema default")

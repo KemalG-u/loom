@@ -438,6 +438,59 @@ async def test_a_row_carries_its_probe_and_its_success_age(world: World) -> None
     assert world.calls == {"states": 1, "rates": 1}
 
 
+def _container(name: str, synced: datetime) -> dict[str, Any]:
+    at = synced.isoformat()
+    return {"name": name, "health": "ok", "synced_through": at, "first_seen": at, "error": ""}
+
+
+async def test_a_row_names_the_container_its_source_lags_in_where_its_readers_see_containers(
+    world: World,
+) -> None:
+    """Fails when a row names no container its source is behind in, names one inside the
+    row's bound or of a source an admin paused, which has none, or names one of a source
+    whose containers its readers are not shown. A budget pause keeps the bound."""
+    old, older, fresh = (NOW - timedelta(days=d) for d in (2, 3, 0))
+    lagging = {
+        "C1": _container("ops", old),
+        "C2": _container("design", older),
+        "C3": _container("random", fresh),
+    }
+    world.sources = [
+        _source("a", "chat", kind="slack"),
+        _source("a", "tracker", kind="linear"),
+        _source("a", "current", kind="slack"),
+        _source("a", "paused", kind="slack"),
+        _source("a", "stopped", kind="slack", paused=True),
+        _source("a", "assigned", kind="slack", credential_mode="worker", worker_subject="sa:bot"),
+        _source("b", "mirrored", kind="slack", access=MIRRORED_ACCESS),
+    ]
+    recent = _state("ok", NOW - timedelta(minutes=5))
+    world.states = {(s.namespace, s.name): _with(recent, containers=lagging) for s in world.sources}
+    world.states[("a", "tracker")] = _with(
+        recent, containers={"0b6d7a52": _container("0b6d7a52", old)}
+    )
+    world.states[("a", "current")] = _with(recent, containers={"C3": lagging["C3"]})
+    pause = RateState(1.0, None, 1.0, NOW + timedelta(seconds=120), 2)
+    world.rates, world.admins = {"a/paused": pause}, {"a"}
+    rows = {r.name: r for r in (await _list()).sources}
+    assert {n: r.lagging_container for n, r in rows.items()} == {
+        "chat": "design",
+        "tracker": "0b6d7a52",
+        "current": "",
+        "paused": "design",
+        "stopped": "",
+        "assigned": "",
+        "mirrored": "",
+    }
+    # The source is as current as its container read longest ago.
+    assert rows["chat"].state == "behind" and rows["chat"].last_synced_at == older
+    assert (rows["paused"].state, rows["paused"].lag_bound_s) == (
+        "paused",
+        rows["chat"].lag_bound_s,
+    )
+    assert (rows["stopped"].state, rows["stopped"].lag_bound_s) == ("paused", None)
+
+
 def test_the_row_states_its_freshness_once_and_the_answer_pages_by_next() -> None:
     """Fails when the row grows a second word or bound for what `state` and `lag_bound_s`
     already say, or the answer a second way on beside `next`."""

@@ -2516,14 +2516,19 @@ A source's last successful turn is older than its freshness bound: the sync inte
 `LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR`, or for a source assigned to a worker subject
 the time its copies may go unverified. A source that never succeeded counts from when it
 was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
-source last succeeded is kept apart (`last_ok_at` in its sync state). The sync pass
+source last succeeded is kept apart (`last_ok_at` in its sync state). A Slack, Linear or
+GitHub source is as current as its channel, project or repository read longest ago, so
+one whose turns complete still counts while one of them is past the bound. The sync pass
 publishes the count per kind from the states it reads; sources an admin paused are left
-out. The alert's label names the kind alone, never a source or an org.
+out. The alert's label names the kind alone, never a source, a container or an org.
 
 First step: Health → Sources, as an org admin, lists every source with its state, the last
 turn's status and error, and for a status that names its remedy what to do; as a namespace
 admin, `loom knowledge source list` shows the same within one namespace, and prints a line
-on stderr for each source whose upstream API is turned off.
+on stderr for each source whose upstream API is turned off. A late source's row names
+the container it lags in (`Behind: <name>`, a Linear project by its id), and the source's
+details in Library → Sources list every container with its health, synced-through time
+and error code.
 
 Causes and remedies:
 
@@ -2539,6 +2544,13 @@ Causes and remedies:
 - A budget pause: the upstream's rate limit keeps the source's turns waiting
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); lower the declared rate or spread the
   sources over credentials.
+- One container behind: a channel, project or repository that cannot be read keeps its
+  synced-through time while the source's others advance, and its error code says why
+  (`channel_not_found`, `not_found`, `http_404`, `renamed`). Invite the app to the channel,
+  grant the repository to the installation, or remove the container from the source's
+  items; a stopped one (an archived channel, a repository the installation no longer
+  lists) never holds the source behind
+  ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 - More work than the passes reach: each workers pod (the leader alone without Postgres)
   runs up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once, and a pass starts no
   turn once its time bound is spent, so the late sources are the ones no pass started in

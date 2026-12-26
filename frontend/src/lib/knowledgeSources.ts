@@ -279,8 +279,8 @@ export interface KnowledgeSourceSync {
   /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
    *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
   unfurl?: Record<string, number>;
-  /** Slack and Linear only: the source's channels or projects, failing and behind first, at
-   *  most 50. Absent from an older server. */
+  /** Slack, Linear and GitHub only: the source's channels, projects or repositories, failing
+   *  and behind first, at most 50. Absent from an older server. */
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
@@ -289,10 +289,11 @@ export interface KnowledgeSourceSync {
   lagging_container?: string;
 }
 
-/** One container of a source: a Slack channel or a Linear project, with its own health. */
+/** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
+ *  its own health. */
 export interface KnowledgeSourceContainer {
   id: string;
-  /** A channel's name; a Linear project's id. */
+  /** A channel's name or a repository's `<owner>/<name>`; a Linear project's id. */
   name: string;
   /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
   health: string;

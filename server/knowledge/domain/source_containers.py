@@ -1,23 +1,24 @@
-"""Each container of a source (a chat channel, a tracker project) keeps its own health and
-synced-through time in the source's sync state, so one container's failure holds that
-container alone. Pure: no I/O.
+"""Each container of a source (a chat channel, a tracker project, a code host repository)
+keeps its own health and synced-through time in the source's sync state, so one
+container's failure holds that container alone. Pure: no I/O.
 
 The entries live under the detail key `containers`, by container id: `{name,
 synced_through, health, error, health_since, first_seen, failures, failing_items,
-failing_item_ids}`.
-They hold no read position: each engine keeps its own per-container map
-(`slack_channels`). A turn records the containers it read (`source_sync.TurnResult.container`)
-and names the containers the source has now; `merge` folds that into the stored entries,
-dropping the ones the source no longer has and adding the ones no turn reached yet. A
-container with an item still waiting keeps its time (`record`'s `hold`).
+failing_item_ids}`. They hold no read position: each engine keeps its own per-container
+map (`slack_channels`, `github_repositories`). A turn records the containers it read
+(`source_sync.TurnResult.container`) and names the containers the source has now; `merge`
+folds that into the stored entries, dropping the ones the source no longer has and adding
+the ones no turn reached yet. A container with an item still waiting keeps its time
+(`record`'s `hold`).
 
 The source's synced-through time is the earlier of its last turn and the earliest over
 its live containers (`source_synced_through`): a `stopped` container (a channel turned
-private, shared with another organisation, archived, deleted or left) never counts, or one
-archived channel would hold its source behind for good. A mirrored source's entries live in
-its mirror's row, so its namespace row, which a read's coverage reads, keeps their earliest
-time under `SYNCED_THROUGH`. A container past the source's freshness bound is behind
-(`behind`), and the one behind longest is the one the listings name (`lagging`).
+private, shared with another organisation, archived, deleted or left, a repository
+withdrawn from the app's installation) never counts, or one archived channel would hold
+its source behind for good. A mirrored source's entries live in its mirror's row, so its
+namespace row, which a read's coverage reads, keeps their earliest time under
+`SYNCED_THROUGH`. A container past the source's freshness bound is behind (`behind`), and
+the one behind longest is the one the listings name (`lagging`).
 """
 
 from __future__ import annotations

@@ -327,6 +327,10 @@ export interface OrgSourceRow {
   /** How far its current listing has come, as `knowledge.source.list` shows it to the
    *  caller; null or absent from a server that does not report it. */
   progress?: KnowledgeSourceProgress | null;
+  /** The container (channel, project or repository) past the source's freshness bound
+   *  longest, a Linear project by its id; "" when none is and for a source whose counts
+   *  the namespace's readers are not shown; absent from an older server. */
+  lagging_container?: string;
 }
 
 /** The sources of every page of the caller's scope together, whatever the filters. */

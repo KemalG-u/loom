@@ -1148,6 +1148,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_health:OrgLiveRow.engine": "enum",
     "server.knowledge.api.models_source_health:OrgLiveRow.outcomes_24h": "count",
     "server.knowledge.api.models_source_health:OrgSourceRow.detail": "error",
+    "server.knowledge.api.models_source_health:OrgSourceRow.lagging_container": "own_name",
     "server.knowledge.api.models_source_locate:KnowledgeSourceLocateEntry.entry": "address",
     "server.knowledge.api.models_source_locate:KnowledgeSourceLocateMatch.address": "address",
     "server.knowledge.api.models_source_locate:KnowledgeSourceLocateMatch.source": "own_name",

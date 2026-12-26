@@ -25,6 +25,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { useVisiblePoll } from "../../lib/hooks";
 import {
   kindLabel,
+  laggingLine,
   rateWords,
   statusBadge,
   syncBadge,
@@ -101,6 +102,9 @@ interface SyncedRow {
   /** The status badge shown in place of `detail` for a status whose tip names the remedy or
    *  the next try; null for any other status and for an older server's row. */
   badge: SyncBadge | null;
+  /** The line naming the container the source lags in (`laggingLine`); "" when none is,
+   *  and for an older server's row. */
+  lagging: string;
   lastSynced: string | null;
   /** When its first complete listing ended; null before one, or when the answer has none. */
   firstComplete: string | null;
@@ -128,12 +132,12 @@ interface LiveRow {
 }
 
 /**
- * Health → Sources: every source's state, last sync, first complete listing, listing
- * progress, success age against its bound, rate, failed items and last probe, with the
- * totals of the caller's scope, and each live source's breaker and outcomes. An org or
- * platform admin reads the org's pages (`knowledge.source.list_org`), which a State filter
- * narrows; a namespace admin, or an org admin the server refuses, reads each namespace they
- * administer. Both refresh every 30 s while the tab is shown.
+ * Health → Sources: every source's state, the container it lags in, last sync, first
+ * complete listing, listing progress, success age against its bound, rate, failed items and
+ * last probe, with the totals of the caller's scope, and each live source's breaker and
+ * outcomes. An org or platform admin reads the org's pages (`knowledge.source.list_org`),
+ * which a State filter narrows; a namespace admin, or an org admin the server refuses,
+ * reads each namespace they administer. Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
   const { org } = useIdentity();
@@ -325,6 +329,7 @@ const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
           paused_until: r.rate?.paused_until ?? "",
         })
       : null,
+  lagging: laggingLine({ kind: r.kind, sync: { lagging_container: r.lagging_container } }),
   lastSynced: r.last_synced_at,
   firstComplete: r.first_full_at || null,
   progress: r.progress,
@@ -557,6 +562,7 @@ function fromNamespace(
       state: s.sync.health ?? null,
       detail: s.sync.error,
       badge: badgeShown(s.sync.status) ? syncBadge(s.sync) : null,
+      lagging: laggingLine(s),
       lastSynced: s.sync.last_synced_at || null,
       firstComplete: s.sync.first_full_at || null,
       progress: s.progress,
@@ -763,6 +769,7 @@ function SyncedTable({
               <div className="text-xs">
                 {r.state === null ? ABSENT : stateWords(r.state)}
                 {r.badge ? <StatusLine badge={r.badge} /> : <LastError text={r.detail} />}
+                {r.lagging && <div className="text-xs text-warn break-words">{r.lagging}</div>}
                 <RetryFailed org={org} row={r} onRequeued={onRequeued} />
               </div>
             ),

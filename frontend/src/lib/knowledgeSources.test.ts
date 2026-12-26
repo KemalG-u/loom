@@ -706,10 +706,11 @@ describe("a held retirement", () => {
 
 describe("a source's containers", () => {
   // Fails when a Linear project, which its turn knows by id alone, reads as a bare id, or
-  // when a channel's name gains a prefix.
-  it("a Linear project is named by its id and a channel by its name", () => {
+  // when a channel's or a repository's name gains a prefix.
+  it("a Linear project is named by its id, a channel and a repository by their names", () => {
     expect(containerLabel("linear", "0b6d7a52")).toBe("project 0b6d7a52");
     expect(containerLabel("slack", "design")).toBe("design");
+    expect(containerLabel("github", "acme/api")).toBe("acme/api");
   });
 
   // Fails when a row names no container, or when a server a release behind, which sends
@@ -717,6 +718,7 @@ describe("a source's containers", () => {
   it("the row names the container behind longest, and nothing when none is", () => {
     expect(laggingLine({ kind: "slack", sync: { lagging_container: "design" } })).toBe("Behind: design");
     expect(laggingLine({ kind: "linear", sync: { lagging_container: "0b6d7a52" } })).toBe("Behind: project 0b6d7a52");
+    expect(laggingLine({ kind: "github", sync: { lagging_container: "acme/api" } })).toBe("Behind: acme/api");
     expect(laggingLine({ kind: "slack", sync: { lagging_container: "" } })).toBe("");
     expect(laggingLine({ kind: "slack", sync: {} })).toBe("");
   });

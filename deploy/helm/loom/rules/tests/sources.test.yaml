@@ -189,6 +189,26 @@ tests:
               summary: 3 gdrive source(s) have not synced within their freshness bound
               description: "Their last successful turn is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error and admin action; knowledge.source.list shows the same within one namespace."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
+  - name: a source whose turns complete but one of whose channels is past its bound raises the alert by its kind alone
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="slack"}
+        values: 0x5 1x20
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomSourceSyncBehind
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LoomSourceSyncBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: slack
+            exp_annotations:
+              summary: 1 slack source(s) have not synced within their freshness bound
+              description: "Their last successful turn is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error and admin action; knowledge.source.list shows the same within one namespace."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
   - name: the old lease holder stops exporting, the new holder reads every source in time
     interval: 1m
     input_series:

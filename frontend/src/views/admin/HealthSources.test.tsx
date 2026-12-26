@@ -400,6 +400,46 @@ describe("HealthSources for an org admin", () => {
     expect(cells(await rowOf("Synced sources", "older"))[3]).toBe(`${STATE_WORDS.not_syncing}http_502`);
   });
 
+  // Fails when the container a source lags in is not the State cell's last line, after the
+  // state word and the badge or detail line, or a row that names none shows a line.
+  it("names the container a source lags in as the State cell's last line", async () => {
+    const until = ahead(3600_000);
+    answer(() =>
+      page({
+        sources: [
+          synced({ name: "chat", kind: "slack", state: "behind", lagging_container: "design" }),
+          synced({
+            name: "tracker",
+            kind: "linear",
+            state: "behind",
+            detail: "http_502",
+            lagging_container: "0b6d7a52",
+          }),
+          synced({
+            name: "limited",
+            kind: "slack",
+            state: "paused",
+            status: "rate_limited",
+            detail: "rate_limited",
+            rate: rate({ state: "paused", paused_until: until }),
+            lagging_container: "ops",
+          }),
+          synced({ name: "drive", lagging_container: "" }),
+          // An older server's row carries no field.
+          synced({ name: "older" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    expect(headers(await syncedTable())).toEqual([...SYNCED_COLUMNS]);
+    const state = async (name: string) => cells(await rowOf("Synced sources", name))[3];
+    expect(await state("chat")).toBe(`${STATE_WORDS.behind}Behind: design`);
+    expect(await state("tracker")).toBe(`${STATE_WORDS.behind}http_502Behind: project 0b6d7a52`);
+    expect(await state("limited")).toMatch(/^Paused[\s\S]*Rate limited[\s\S]*Behind: ops$/);
+    expect(await state("drive")).toBe(STATE_WORDS.current);
+    expect(await state("older")).toBe(STATE_WORDS.current);
+  });
+
   it("pages with Next and Previous, each reading its own cursor", async () => {
     answer((body) =>
       body.cursor === "c2"
@@ -907,6 +947,30 @@ describe("HealthSources for a namespace admin", () => {
 
   // Fails when Show more blanks the rows already read, or a namespace that appears before
   // the ones read is left unread.
+  // Fails when a namespace admin's row reads the container from anywhere but the entry's
+  // sync block, or words it otherwise than the org's rows do.
+  it("names the container a source lags in from the list entry's sync block", async () => {
+    asNamespaceAdmin(["team-a"]);
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [
+        entry("chat", { health: "behind", lagging_container: "design" }, null, { kind: "slack" }),
+        entry("tracker", { health: "behind", error: "http_502", lagging_container: "0b6d7a52" }, null, {
+          kind: "linear",
+        }),
+        entry("handbook", { health: "current", lagging_container: "" }),
+      ],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    expect(headers(await syncedTable())).toEqual([...SYNCED_COLUMNS]);
+    const state = async (name: string) => cells(await rowOf("Synced sources", name))[3];
+    expect(await state("chat")).toBe(`${STATE_WORDS.behind}Behind: design`);
+    expect(await state("tracker")).toBe(`${STATE_WORDS.behind}http_502Behind: project 0b6d7a52`);
+    expect(await state("handbook")).toBe(STATE_WORDS.current);
+    expect(listOrgSources).not.toHaveBeenCalled();
+  });
+
   it("keeps the rows read while more namespaces load, and reads a namespace as soon as it appears", async () => {
     const names = Array.from({ length: 7 }, (_, i) => `ns-${i + 1}`);
     asNamespaceAdmin(names);

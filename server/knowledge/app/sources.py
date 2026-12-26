@@ -1479,11 +1479,8 @@ def _shown_sync(
     """The sync block list and inspect answer, from the source's sync `state` and its
     `detail` as parsed. An assigned source whose exclusion list cannot be read
     (`excluded` None) is offered to no worker until the list is written again, so its
-    block says `blocked` and names no next turn. A block that shows the source's
-    containers names the one behind longest."""
+    block says `blocked` and names no next turn."""
     sync = _sync(src, state) if details else _assigned_sync(src, detail, now)
-    if sync.containers_total:
-        sync.lagging_container = _lagging(src, detail, now)
     if excluded is None and domain.is_assigned(src):
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
@@ -1496,14 +1493,16 @@ def _shown_sync(
     return sync
 
 
-def _lagging(src: KnowledgeSource, detail: dict[str, Any], now: datetime) -> str:
-    """The name of the source's container past its freshness bound longest
-    (`source_containers.lagging`), against the bound its health reads
-    (`sync_health.health_row`): '' while none is, and while the source is paused."""
+def _lagging(
+    sync: KnowledgeSourceSync, detail: Mapping[str, Any], lag_bound_s: int | None, now: datetime
+) -> str:
+    """The name of the container past `lag_bound_s` longest (`source_containers.lagging`) of
+    a block that shows the source's containers, from its sync-state `detail`: '' while none
+    is, with no bound (a paused source), and for a block that shows none."""
+    if not sync.containers_total:
+        return ""
     return source_containers.lagging(
-        detail.get(source_containers.CONTAINERS),
-        lag_bound_s=sync_health.health_row(src, detail, now).lag_bound_s,
-        now=now,
+        detail.get(source_containers.CONTAINERS), lag_bound_s=lag_bound_s, now=now
     )
 
 
@@ -2185,10 +2184,11 @@ def _fill_rates(
     sync_details: Mapping[str, dict[str, Any]],
     now: datetime,
 ) -> None:
-    """Each entry's budget (`rates`, by source id) and sync health. Health is judged as the
-    org-wide list judges it, from the sync details read for the list, for the sources whose
-    sync block the namespace's readers are shown: one whose rate the caller is shown also
-    reads paused while that budget's pause runs."""
+    """Each entry's budget (`rates`, by source id) and sync health, with the container it
+    lags in against the bound it is judged by. Health is judged as the org-wide list judges
+    it, from the sync details read for the list, for the sources whose sync block the
+    namespace's readers are shown: one whose rate the caller is shown also reads paused
+    while that budget's pause runs."""
     pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
     served = [s for s in found if domain.served(s)]
     health = sync_health.health_of_details(
@@ -2199,6 +2199,9 @@ def _fill_rates(
         if (h := health.get(s.source_id)) is not None:
             entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
             entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+            entry.sync.lagging_container = _lagging(
+                entry.sync, sync_details[s.name], h.lag_bound_s, now
+            )
 
 
 async def _fill_unresolved(
@@ -2660,6 +2663,7 @@ async def handle_knowledge_source_inspect(
             op="knowledge.source.inspect",
         )
         mapped = await _reads_as_shown(src, viewer)
+        now = utc_now()
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=domain.wire_kind(src),
@@ -2678,7 +2682,7 @@ async def handle_knowledge_source_inspect(
                 src,
                 states.get(src.name),
                 detail,
-                utc_now(),
+                now,
                 viewer,
                 details=details,
                 excluded=excluded,
@@ -2710,6 +2714,11 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
+        if output.sync.containers_total:
+            # Inspect serves no health of its own: the bound the source's health reads,
+            # which a budget pause keeps, as the list's entry serves it.
+            bound = sync_health.health_row(src, detail, now).lag_bound_s
+            output.sync.lagging_container = _lagging(output.sync, detail, bound, now)
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id

@@ -56,6 +56,12 @@ one, and an installation's list still failing is incomplete. The installation's 
 is read at most once a full interval; the turns between read it as far as it names the
 source's.
 
+Each repository is a container of the source (`source_containers`), which the turn records
+at its end (`_note_repositories`): one it decided on keeps its status as its health, a
+withdrawn one is `stopped`, and an `ok` one is synced through the start of its listing of
+changes once that listing reached its end, so the source is as current as the repository
+read longest ago.
+
 A stored issue is retired only on evidence of its own. A full listing that reaches its end
 is followed by a sweep of the repository's stored issues the turn did not list: GitHub is
 asked whether they still exist, a batch at a time from the sweep's cursor (`swept_after`),
@@ -129,6 +135,7 @@ from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.kinds.base import NativeDocument
 from server.knowledge.domain.kinds.issues import ComposedIssue, compose_issue
 from server.knowledge.domain.removals import Mechanism
+from server.knowledge.domain.source_containers import ContainerHealth
 from server.knowledge.domain.sources import (
     BACKFILL_STATUSES,
     NO_ACCESS_KEY,
@@ -175,6 +182,14 @@ _CURSORS: Final = ("stamp", "full_since", "full_listed_at", "ignore_digest")
 CURSORS_LEFT = "cursors_left"
 # The turn statuses that end every read of the turn: its board step reads nothing then.
 _TURN_ENDED: Final = frozenset({"rate_limited", "credential_invalid"})
+# A repository's status as its container's health (`source_containers`): one withdrawn is
+# no longer read, so it never holds the source behind.
+_HEALTH: Final[Mapping[str, ContainerHealth]] = {
+    "ok": "ok",
+    "rate_limited": "rate_limited",
+    "no_access": "no_access",
+    WITHDRAWN: "stopped",
+}
 
 
 def application(credential: str) -> github_feed.Application:
@@ -273,7 +288,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     by_repo = _by_repository(result.copies or ())
     # A held issue a required suite released is named by a full listing alone.
     released = {_repository_of(k) for k in result.checks_released}
-    named = set(keys)
+    named = frozenset(keys)
     _forget_unnamed(result, kept, named, by_repo)
     start = keys.index(detail[NEXT]) if detail.get(NEXT) in keys else 0
     ended = False  # a repository's full listing ended on this turn
@@ -308,6 +323,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     for repo in read:
         _settled(src, repo, decided, retired, stored)
     _unnamed_left(kept, named, by_repo, stored, retired)
+    _note_repositories(result, read, named)
     result.kind_state |= {
         REPOSITORIES: kept,
         NEXT: _next_key(keys, start, len(read), stuck_after),
@@ -317,6 +333,33 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
+
+
+def _note_repositories(
+    result: sync.TurnResult, read: Iterable[_Repository], named: frozenset[str]
+) -> None:
+    """The source's repositories as its containers (`source_sync.TurnResult.container`),
+    each named by its `<owner>/<name>`: the ones the turn decided on by their status (a
+    withdrawn one `stopped`), with the reason's code as the error, an `ok` one synced
+    through the start of its listing of changes once that listing reached its end on this
+    turn; and each waiting issue under its repository. A repository no longer an item
+    keeps its entry only until its issues are retired, and is read no more, so it is none
+    of them."""
+    for repo in read:
+        status = str(repo.state.get("status") or "")
+        if (health := _HEALTH.get(status)) is None:
+            continue  # not decided on this turn: it keeps its stored entry
+        reason = str(repo.state.get("status_reason") or status)
+        result.container(
+            repo.key,
+            name=repo.key,
+            health=health,
+            synced_through=(repo.listed_at or None) if health == "ok" else None,
+            # The code alone: a rename's reason names the repository's new name too.
+            error="" if health == "ok" else reason.partition(":")[0],
+        )
+    result.container_ids = named
+    result.listed_in = {f: r for f in result.waits if (r := _repository_of(f)) in named}
 
 
 def _next_key(keys: list[str], start: int, read: int, stuck_after: int) -> str:

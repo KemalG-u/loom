@@ -17,7 +17,10 @@ import pytest
 
 from server.clients import slack as slack_client
 from server.core.datetimes import parse_iso_aware
-from server.knowledge.api.models_sources import KnowledgeSourceListInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
+)
 from server.knowledge.app import source_sync, source_sync_slack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
@@ -303,14 +306,22 @@ def test_the_listing_names_the_channel_behind_longest(
     stuck = _at(detail["containers"][DESIGN]["synced_through"])
 
     def listed_at(now: datetime) -> Any:
+        """The list entry's sync block at `now`, once inspect named the same container."""
         monkeypatch.setattr(app, "utc_now", lambda: now)
         out = asyncio.run(
             app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
         )
+        seen = asyncio.run(
+            app.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="eng-slack")
+            )
+        )
+        assert seen.sync.lagging_container == out.sources[0].sync.lagging_container
         return out.sources[0].sync
 
     late = listed_at(stuck + timedelta(seconds=_bound() + 60))
-    assert late.lagging_container == "design"
+    # Judged against the bound the entry serves.
+    assert (late.lagging_container, late.lag_bound_s) == ("design", _bound())
     assert [c.id for c in late.containers] == [DESIGN, LEADERSHIP, RANDOM]
     assert late.containers_total == 3
     assert listed_at(stuck + timedelta(seconds=60)).lagging_container == ""

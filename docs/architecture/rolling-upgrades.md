@@ -22210,9 +22210,16 @@ in ClickHouse as before.
      (`containers_synced_through`); N-1's turn writes that row without the key, so its
      coverage reads the last turn alone, as N-1 reads it, until N's next turn. A Slack
      channel's entry gains `walk_owed`, which N-1 keeps as stored, as it keeps every key
-     it does not know. N-1 ignores the keys, so a rollback needs no data change.
-     `tests/unit/test_source_containers.py` and `tests/unit/test_container_cursors.py`
-     check N's side, and the mixed-version gate does not check this rule
+     it does not know. A GitHub source's turn on N records each repository under the key
+     as a channel's is, and N-1's turn writes those entries back as it read them, so a
+     repository keeps N's last time as a channel does. N answers each row's
+     `lagging_container` on `knowledge.source.list_org`; N-1 answers none, which
+     Health → Sources reads as no `Behind:` line. N-1 ignores the keys, so a rollback
+     needs no data change. `tests/unit/test_source_containers.py`,
+     `tests/unit/test_container_cursors.py`,
+     `tests/unit/test_knowledge_source_sync_github.py` and
+     `tests/unit/test_source_health.py` check N's side, and the mixed-version gate does
+     not check this rule
      ([a source's containers](document-sources.md#a-sources-containers)).
 
 ## What checks them
