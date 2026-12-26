@@ -92,15 +92,19 @@ async def sent_on_exit() -> AsyncIterator[Notices]:
 async def send(due: Sequence[tuple[KnowledgeSource, Notice]]) -> None:
     """One `source.state_changed` for each notice of `due` to its namespace's webhooks
     that take it, in one announcement. Never raises (`webhooks.announce`)."""
-    await webhooks.announce([("source.state_changed", _change(src, n)) for src, n in due])
-
-
-def _change(src: KnowledgeSource, notice: Notice) -> dict[str, Any]:
-    return source_change(
-        org=src.org,
-        namespace=src.namespace,
-        source_id=src.source_id,
-        previous=notice.previous,
-        state=notice.state,
-        at=notice.at,
+    await webhooks.announce(
+        [
+            (
+                "source.state_changed",
+                source_change(
+                    org=src.org,
+                    namespace=src.namespace,
+                    source_id=src.source_id,
+                    previous=n.previous,
+                    state=n.state,
+                    at=n.at,
+                ),
+            )
+            for src, n in due
+        ]
     )

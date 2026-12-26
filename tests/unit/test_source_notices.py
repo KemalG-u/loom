@@ -12,6 +12,7 @@ import pytest
 
 from server.knowledge.app import source_revocation
 from server.knowledge.domain.source_notices import NOTIFIED, Notice, noted, notice_state
+from server.knowledge.domain.sources import CREDENTIAL_REVOKED, shown_status, sync_of_state
 from server.knowledge.domain.sync_health import FAILING
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -41,6 +42,23 @@ def test_a_source_that_never_ran_reads_ok() -> None:
 
 def test_a_governance_block_reads_blocked_whatever_the_turn_left() -> None:
     assert notice_state({"status": "ok", "blocked": ["governance_unread"]}) == "blocked"
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {},
+        {"status": "failed"},
+        {"status": 3},
+        {"status": "ok", "blocked": ["governance_unread"]},
+        {"status": "ok", "blocked": [7, "governance_unread"]},
+        {"status": "ok", "blocked": [7]},
+        {"status": "ok", "blocked": []},
+        {"status": "ok", "blocked": "governance_unread"},
+    ],
+)
+def test_the_status_read_alone_is_the_one_the_sync_state_shows(detail: Any) -> None:
+    assert shown_status(detail) == sync_of_state(detail).get("status", "")
 
 
 @pytest.mark.parametrize(
@@ -146,19 +164,27 @@ def test_a_move_between_two_failing_states_is_noticed() -> None:
 
 def test_a_refused_token_that_turns_revoked_after_a_day_stays_failing() -> None:
     """A token refused as revoked reads `credential_invalid`, then the revoked status once
-    its clock ran a day, which is outside `sync_health.KNOWN`: it sends nothing and keeps
-    the refusal's record, never a recovery, so the new token's first sync recovers."""
+    its clock ran a day: the same refusal, so the day sends nothing, never a recovery, and
+    the new token's first sync recovers."""
     detail: dict[str, Any] = {}
     keys = source_revocation.note_turn(detail, refused_code="token_revoked", now=T0)
     refused = source_revocation.status_of(keys, T0)
     assert _write(detail, refused, T0) == Notice("ok", refused, "2026-12-01T12:00:00.000Z")
     later = T0 + source_revocation.REVOKED_AFTER
     revoked = source_revocation.status_of(keys, later)
-    assert (refused, revoked) == ("credential_invalid", source_revocation.STATUS)
+    assert (refused, revoked) == ("credential_invalid", CREDENTIAL_REVOKED)
     assert _write(detail, revoked, later) is None
     assert detail[NOTIFIED]["state"] == refused
     back = _write(detail, "ok", later + timedelta(seconds=1))
     assert back is not None and (back.previous, back.state) == (refused, "ok")
+
+
+def test_a_revoked_token_whose_refusal_sent_no_notice_sends_the_refusal() -> None:
+    """A source whose record missed the refusal (an older build wrote it) is failing all
+    the same: the revoked status sends the refusal's notice."""
+    detail: dict[str, Any] = {}
+    notice = _write(detail, CREDENTIAL_REVOKED, T0)
+    assert notice == Notice("ok", "credential_invalid", "2026-12-01T12:00:00.000Z")
 
 
 def test_a_flapping_source_is_noticed_once_each_way_per_spacing() -> None:

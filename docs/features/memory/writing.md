@@ -1832,17 +1832,14 @@ that a rate limit or an unanswered upstream budget stopped reads as `ok` when it
 wrote a document first, and otherwise sends nothing: it neither fails nor recovers the
 source. A worker source whose turns stop at a rate limit before they list anything reads
 not syncing in Library → Sources, yet sends no event. A token refused as revoked sends
-`credential_invalid`, and no further event when its status reads `credential_revoked` a
-day later. The event names the source by
-`source_id`, which
-`knowledge.source.list` answers beside its name, and carries the state it left, the one
-it entered and the `actor` of the write that moved it; no name, error text, memory,
-agent, user or session. A
-source that flaps sends at most one event of each transition within
-`LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move after that sends.
-A worker source's move into a status that waits for a person (`needs_reconnect`,
-`blocked`, `revoked`) is sent within that interval too, since no turn runs until the
-person acts.
+`credential_invalid`; its status `credential_revoked` a day later is the same state and
+sends nothing. The event names the source by `source_id`, which `knowledge.source.list`
+answers beside its name, and carries the state it left, the one it entered and the
+`actor` of the write that moved it; no name, error text, memory, agent, user or session.
+A source that flaps sends at most one event of each transition within
+`LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move after that sends. A
+worker source's move into a status that waits for a person (`needs_reconnect`, `blocked`,
+`revoked`) is sent within that interval too, since no turn runs until the person acts.
 Each move is announced at most once: when its outbox row cannot be written, that event is
 lost, and the source's next move sends the next one. A mirrored source, which not every
 reader of the namespace sees, sends none, and of the others only a shared or worker source

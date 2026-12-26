@@ -3920,11 +3920,13 @@ Of the rest, only a shared or worker source sends, the modes whose status
 status is its owner's and a crawl source's a current operator's, and a mode a later build
 writes sends nothing from this one (`source_notices.record`).
 
-- **States.** A source's notice state is its shown status (`sync_of_state`, so a
+- **States.** A source's notice state is its shown status (`sources.shown_status`, so a
   governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
   when the source synced or its failure was cleared: never run or cleared, ok, importing,
-  provider removed. A move between two failing statuses is a transition too. A turn that
-  a rate limit or an unanswered budget store stopped (`rate_limited` or
+  provider removed. `credential_revoked`, a token refused as revoked for a day, reads
+  `credential_invalid`, the refusal it goes on from, so the day sends nothing whatever the
+  sync health sets hold. A move between two failing statuses is a transition too. A turn
+  that a rate limit or an unanswered budget store stopped (`rate_limited` or
   `upstream_budget_unavailable`, and a worker source's `failed` turn with reason
   `rate_limited`) reads `ok` when it listed or wrote a document first (`documents_seen` or
   `changed`; for a worker source, `counts.listed` or `counts.uploaded` of the turn's last
@@ -3932,10 +3934,9 @@ writes sends nothing from this one (`source_notices.record`).
   wrote nothing has no notice state, nor has a worker commit partway through the turn
   after it, whose counts are of that later turn. It sends nothing and leaves the record
   as it is, so a failing source whose first call meets a rate limit between two failures
-  sends no recovery. A status outside `sync_health.KNOWN` does the same: one a newer
-  build wrote during a rolling upgrade, so an older replica never reads a newer failing
-  status as a recovery, and `credential_revoked`, so a token refused as revoked for a
-  day keeps the `credential_invalid` notice it entered first.
+  sends no recovery. A status outside `sync_health.KNOWN`, which a newer build wrote
+  during a rolling upgrade, does the same, so an older replica never reads a newer
+  failing status as a recovery.
 - **Sync health differs on one turn.** A worker source's rate-limited turn ends `failed`,
   and the Library row, the catalogue card and a read's coverage read every `failed` turn
   of a worker source as not syncing (`source_worker_schedule.source_freshness`), while

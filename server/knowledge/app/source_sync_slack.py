@@ -96,6 +96,7 @@ from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
+    CREDENTIAL_REVOKED,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     channel_items,
@@ -453,7 +454,7 @@ async def _refused(
     result.kind_state.update(keys)
     status = source_revocation.status_of(keys, now)
     result.fail(status, sync.client_error(e))
-    if status != source_revocation.STATUS:
+    if status != CREDENTIAL_REVOKED:
         return
     days = settings.knowledge_source_revoked_purge_days
     await source_revocation.purge_if_due(

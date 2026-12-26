@@ -1219,12 +1219,28 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
     shown.update(checks_held_shown(state))
-    # Governed state Loom could not read blocks the source whatever its last turn did:
-    # governance can block a source whose sync is off.
-    blocked = state.get("blocked")
-    if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
-        shown["status"], shown["reason"] = "blocked", reasons[0]
+    if (reason := blocked_reason(state)) is not None:
+        shown["status"], shown["reason"] = "blocked", reason
     return shown
+
+
+def blocked_reason(state: dict[str, Any]) -> str | None:
+    """The first reason governance blocks the source of the sync state `state`, None when
+    nothing blocks it. Governed state Loom could not read blocks the source whatever its
+    last turn did: governance can block a source whose sync is off."""
+    blocked = state.get("blocked")
+    if not isinstance(blocked, list):
+        return None
+    return next((r for r in blocked if isinstance(r, str)), None)
+
+
+def shown_status(state: dict[str, Any]) -> str:
+    """The status `sync_of_state` shows for `state`, read alone: `blocked` while governance
+    blocks the source, else its stored status, '' with none."""
+    if blocked_reason(state) is not None:
+        return "blocked"
+    status = state.get("status")
+    return status if isinstance(status, str) else ""
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1307,6 +1323,9 @@ def revoked_purge_at(since: Any, days: int) -> datetime | None:
     return at + timedelta(days=days) if at is not None else None
 
 
+# The status of a source whose token its upstream has refused as revoked for a day
+# (`source_revocation.status_of`); before that, the refusal reads `credential_invalid`.
+CREDENTIAL_REVOKED = "credential_revoked"
 # The sync-state keys of one run of a source's revoked-token refusals: when it began and
 # when its purge's receipt was written, cleared together.
 REVOKED_CLOCK_KEYS = ("revoked_since", "revoked_purged_at")
@@ -1344,6 +1363,7 @@ __all__ = [
     "BUDGET_UNAVAILABLE",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
+    "CREDENTIAL_REVOKED",
     "CUT_ABSENCE_CHECK",
     "CUT_DOCUMENTS",
     "CUT_RATE_LIMITED",
@@ -1406,6 +1426,7 @@ __all__ = [
     "WorkerSourceHistory",
     "access_rule",
     "backfill_state_at",
+    "blocked_reason",
     "channel_ids",
     "check_filters",
     "config_from_items",
@@ -1441,6 +1462,7 @@ __all__ = [
     "same_address_copies",
     "served",
     "shown",
+    "shown_status",
     "source_id_tag",
     "source_metadata",
     "source_tag",
