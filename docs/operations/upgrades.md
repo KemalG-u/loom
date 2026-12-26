@@ -2158,8 +2158,10 @@ A build without the `query_log` column drafts from every stored query-history
 registration, a source registered for schema checks only included. Before a rollback to
 it, remove those registrations with `knowledge.query_history.remove`; `.list` names
 them with `query_log` false (rule 136).
-Before rolling back to a build without source state notices, register each webhook that
-names `source.state_changed` again with the memory events alone, and wait until
+Before rolling back to a build without source state notices, remove each webhook whose
+only event is `source.state_changed` (`webhook.remove`): no event of a removed webhook is
+sent, so its pending source events stop at once. Register each webhook that names it
+beside memory events again with those memory events alone, and wait until
 `webhook.deliveries` with `status: pending` lists no `source.state_changed` row: the
 previous build's `webhook.list` cannot answer a webhook that names the type, and its
 delivery worker would post a pending source event in a memory event's body

@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import anyio
@@ -28,6 +29,9 @@ from tests.unit.test_source_worker_ops import _claim, _done, _sync_now, _World
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 NAME = "design-decks"
+T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+# The notice spacing the settings default to (`source_probe_interval_seconds`).
+SPACING_S = 300
 
 
 class _Announced(list[tuple[str, dict[str, Any]]]):
@@ -105,6 +109,22 @@ def test_a_turn_that_fails_an_ok_source_sends_one_notice_after_its_write(
     # Announced once the state holding its record was written.
     assert change["stored"]["state"] == "failed" and change["stored"]["at"] == change["at"]
     asyncio.run(source_sync._write_state(src, fake.states[NAME], _turn("ok")))
+    assert _states(announced) == [("ok", "failed"), ("failed", "ok")]
+
+
+@pytest.mark.parametrize("held", ["rate_limited", "upstream_budget_unavailable"])
+def test_a_failing_sources_turn_that_sent_nothing_is_no_recovery(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced, held: str
+) -> None:
+    """A turn its upstream budget paused or could not draw on synced nothing: between two
+    failed turns, each past the spacing, it sends no recovery and the next failure no new
+    failure. The turn that syncs sends the recovery."""
+    src = _added(fake, monkeypatch, announced)
+    clock = iter(T0 + timedelta(seconds=(SPACING_S + 1) * n) for n in range(9))
+    monkeypatch.setattr(source_notices, "utc_now", lambda: next(clock))
+    asyncio.run(source_sync._write_state(src, {}, _turn("failed")))
+    for status in (held, "failed", held, "ok"):
+        asyncio.run(source_sync._write_state(src, fake.states[NAME], _turn(status)))
     assert _states(announced) == [("ok", "failed"), ("failed", "ok")]
 
 
@@ -253,12 +273,21 @@ def test_a_commit_into_a_status_that_waits_for_a_person_is_sent_within_the_spaci
     assert _claim().status == "none"
 
 
-def test_a_rate_limited_commit_sends_nothing(world: _World, announced: _Announced) -> None:
+def test_a_rate_limited_commit_sends_nothing(
+    world: _World, announced: _Announced, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A worker source's rate-limited turn ends `failed` with the reason and waits out the
-    limit: no notice, as for a native turn that reads `rate_limited`."""
+    limit: no notice, as for a native turn that reads `rate_limited`, and no recovery of
+    a failing source."""
     world.assign()
+    monkeypatch.setattr(source_notices, "utc_now", lambda: world.now)
     _done(_claim().claim, listing="partial", error="rate_limited")
     assert world.detail()["status"] == "failed" and announced == []
+    for error in ("upstream_unavailable", "rate_limited", "upstream_unavailable"):
+        world.tick(SPACING_S + 1)
+        _sync_now()
+        _done(_claim().claim, listing="partial", error=error)
+    assert _states(announced) == [("ok", "failed")]
 
 
 @pytest.mark.parametrize("status", sorted(FAILING))

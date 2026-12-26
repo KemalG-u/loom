@@ -3922,11 +3922,14 @@ writes sends nothing from this one (`source_notices.record`).
 
 - **States.** A source's notice state is its shown status (`sync_of_state`, so a
   governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
-  for any other: never run, ok, importing, rate-limited (a worker source's `failed` turn
-  with reason `rate_limited` too), budget unavailable. A move between two failing
-  statuses is a transition too. A status outside `sync_health.KNOWN`, which a newer build
-  wrote during a rolling upgrade, sends nothing and leaves the record as it is, so an
-  older replica never reads a newer failing status as a recovery.
+  when the source synced or its failure was cleared: never run or cleared, ok, importing,
+  provider removed. A move between two failing statuses is a transition too. A turn that
+  neither failed nor synced has no notice state: rate-limited (a worker source's `failed`
+  turn with reason `rate_limited` too) or budget unavailable. It sends nothing and leaves
+  the record as it is, so a failing source whose upstream answers a rate limit between
+  two failures sends no recovery. A status outside `sync_health.KNOWN`, which a newer
+  build wrote during a rolling upgrade, does the same, so an older replica never reads a
+  newer failing status as a recovery.
 - **Where.** The writes that end a turn or edit a status record the notice in the detail
   they write (`source_notices.Notices.recorded`): a native turn's `_write_state`, a worker
   source's commit and `edit_sync_detail`. The record is made inside the sources lease,
@@ -3951,7 +3954,8 @@ writes sends nothing from this one (`source_notices.record`).
   status that starts no turn until a person acts (`source_worker_schedule.needs_person`:
   `needs_reconnect` or `blocked` with no request waiting, or `revoked`) is sent within the
   interval too: no write follows it to catch up, and only the person's act ends it, so
-  it cannot flap. Entries older than the interval are dropped at every write.
+  it cannot flap. Entries older than the interval are dropped at every write of a
+  status that has a notice state.
 - **The event.** Its id is the first 32 hex characters of the SHA-256 of the webhook id,
   the event type, the source id, both states and the transition's time: a write path that
   announces the same transition again keeps the id, and each webhook has its own. The

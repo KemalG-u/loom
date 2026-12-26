@@ -461,10 +461,11 @@ in ClickHouse as before.
     the type as invalid input (422 `VALIDATION_FAILED`); the memory events alone
     register on either build. N-1 inserts memory rows that leave the three columns
     empty, and its delivery worker selects its own columns. Before a rollback to N-1,
-    register every webhook that names `source.state_changed` again with the memory
-    events alone and let its pending source events go out: N-1's `webhook.list` cannot
-    answer a webhook that names the type, and its worker would send a source row in the
-    memory event's body.
+    remove every webhook whose only event is `source.state_changed`, whose pending
+    events are then never sent, and register every webhook that names it beside memory
+    events again with those memory events alone and let its pending source events go
+    out: N-1's `webhook.list` cannot answer a webhook that names the type, and its
+    worker would send a source row in the memory event's body.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the

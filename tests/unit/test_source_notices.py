@@ -1,6 +1,7 @@
 """A source's state notices, as the pure rule decides them: a notice state per status, one
-notice per move into or out of a failing state, a transition sent within the spacing not
-sent again, and the record of sent transitions pruned to the spacing."""
+notice per move into or out of a failing state, none for a turn that neither failed nor
+synced, a transition sent within the spacing not sent again, and the record of sent
+transitions pruned to the spacing."""
 
 from __future__ import annotations
 
@@ -22,10 +23,8 @@ def test_a_failing_status_is_its_own_notice_state(status: str) -> None:
     assert notice_state({"status": status}) == status
 
 
-@pytest.mark.parametrize(
-    "status", ["ok", "", "importing", "rate_limited", "upstream_budget_unavailable"]
-)
-def test_a_status_that_is_not_failing_reads_ok(status: str) -> None:
+@pytest.mark.parametrize("status", ["ok", "", "importing", "provider_removed"])
+def test_a_status_that_synced_or_cleared_a_failure_reads_ok(status: str) -> None:
     assert notice_state({"status": status}) == "ok"
 
 
@@ -37,11 +36,37 @@ def test_a_governance_block_reads_blocked_whatever_the_turn_left() -> None:
     assert notice_state({"status": "ok", "blocked": ["governance_unread"]}) == "blocked"
 
 
-def test_a_worker_sources_rate_limited_turn_reads_ok() -> None:
-    """A worker source's turn its upstream rate-limited ends `failed` with the reason; it
-    waits out the limit as a native `rate_limited` turn does. Another reason fails."""
-    assert notice_state({"status": "failed", "reason": "rate_limited"}) == "ok"
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"status": "rate_limited"},
+        {"status": "upstream_budget_unavailable"},
+        # A worker source's turn its upstream rate-limited ends `failed` with the reason;
+        # it waits out the limit as a native `rate_limited` turn does.
+        {"status": "failed", "reason": "rate_limited"},
+    ],
+)
+def test_a_turn_that_neither_failed_nor_synced_has_no_notice_state(detail: Any) -> None:
+    assert notice_state(detail) is None
+
+
+def test_a_worker_sources_turn_that_failed_for_another_reason_is_failing() -> None:
     assert notice_state({"status": "failed", "reason": "upstream_unavailable"}) == "failed"
+
+
+def test_an_upstream_that_alternates_failures_and_limits_sends_one_notice() -> None:
+    """A rate-limited or budget-unavailable turn between two failed ones is no recovery,
+    across spacings too: the record stays `failed` until a turn syncs."""
+    detail: dict[str, Any] = {}
+    statuses = ["failed", "rate_limited", "failed", "upstream_budget_unavailable", "failed"]
+    notices = [
+        _write(detail, status, T0 + timedelta(seconds=(SPACING_S + 1) * n))
+        for n, status in enumerate(statuses)
+    ]
+    assert [(n.previous, n.state) for n in notices if n] == [("ok", "failed")]
+    assert detail[NOTIFIED]["state"] == "failed"
+    back = _write(detail, "ok", T0 + timedelta(seconds=(SPACING_S + 1) * len(statuses)))
+    assert back is not None and (back.previous, back.state) == ("failed", "ok")
 
 
 def test_a_status_this_build_does_not_know_sends_nothing_and_keeps_the_record() -> None:

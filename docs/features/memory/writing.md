@@ -1827,10 +1827,12 @@ status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked` and the oth
 from one failing status to another, as a sync turn, a worker source's commit or an edit
 of the source's sync state between turns writes it; a status set by a write outside
 these, such as a governance block, is sent when one of them next writes the source's
-state. A rate-limited turn, a first import and a turn that never ran
-read as `ok`. The event names the source by `source_id`, which `knowledge.source.list`
-answers beside its name, and carries the state it left, the one it entered and the
-`actor` of the write that moved it; no name, error text, memory, agent, user or session. A
+state. A turn that synced, a first import and a turn that never ran read as `ok`. A turn
+that a rate limit or an unanswered upstream budget stopped sends nothing: it neither fails
+nor recovers the source. The event names the source by `source_id`, which
+`knowledge.source.list` answers beside its name, and carries the state it left, the one
+it entered and the `actor` of the write that moved it; no name, error text, memory,
+agent, user or session. A
 source that flaps sends at most one event of each transition within
 `LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move after that sends.
 A worker source's move into a status that waits for a person (`needs_reconnect`,
