@@ -945,8 +945,6 @@ describe("HealthSources for a namespace admin", () => {
     }
   });
 
-  // Fails when Show more blanks the rows already read, or a namespace that appears before
-  // the ones read is left unread.
   // Fails when a namespace admin's row reads the container from anywhere but the entry's
   // sync block, or words it otherwise than the org's rows do.
   it("names the container a source lags in from the list entry's sync block", async () => {
@@ -971,6 +969,8 @@ describe("HealthSources for a namespace admin", () => {
     expect(listOrgSources).not.toHaveBeenCalled();
   });
 
+  // Fails when Show more blanks the rows already read, or a namespace that appears before
+  // the ones read is left unread.
   it("keeps the rows read while more namespaces load, and reads a namespace as soon as it appears", async () => {
     const names = Array.from({ length: 7 }, (_, i) => `ns-${i + 1}`);
     asNamespaceAdmin(names);

@@ -583,6 +583,36 @@ def test_a_renamed_repository_s_container_names_the_code_and_not_the_new_name(
     assert (entry["health"], entry["error"]) == ("no_access", "renamed")
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(429, headers={"retry-after": "30"}),
+        httpx.Response(401, json={"message": "Bad credentials"}),
+    ],
+)
+def test_a_lookup_of_a_repository_outside_the_installation_that_ends_the_turn_records_its_own(
+    world: _World, hub: FakeGitHub, answer: httpx.Response
+) -> None:
+    hub.repo("acme/hidden", private=True, installed=False)
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item("acme/hidden")])]
+    _sync()
+    before = _containers(world)["acme/hidden"]
+    assert (before["health"], before["error"], before["failures"]) == ("no_access", "http_404", 1)
+    hub.queue("/repos/acme/hidden", answer)
+    _sync()
+    entry = _containers(world)["acme/hidden"]
+    if answer.status_code == 429:
+        # The limit is its status now, whatever reason the stored one gave.
+        assert (entry["health"], entry["error"], entry["failures"]) == (
+            "rate_limited",
+            "rate_limited",
+            2,
+        )
+    else:
+        # The refusal decided nothing of it: the earlier turn's record stands.
+        assert entry == before
+
+
 def test_a_withdrawn_repository_is_a_stopped_container_that_holds_the_source_behind_no_more(
     world: _World, hub: FakeGitHub
 ) -> None:

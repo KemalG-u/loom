@@ -3169,7 +3169,8 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
 }
 
 /** The name a surface shows for a container of a source of `kind`: a Linear project by its
- *  id, which is all its turn reads, and any other container (a channel) by its name. */
+ *  id, which is all its turn reads, and any other container (a channel, a repository) by its
+ *  name. */
 export function containerLabel(kind: string, name: string): string {
   return kind === "linear" ? `project ${name}` : name;
 }

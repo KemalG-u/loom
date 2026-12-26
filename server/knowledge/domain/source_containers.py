@@ -180,9 +180,9 @@ def count_failing(
 ) -> None:
     """Set `failing_items` and `failing_item_ids` of each container recorded `ok` this turn
     (`seen`): its items (`listed_in`, item id -> container id, from the engine's listing
-    for Linear and from the file id's channel for Slack) among those the engine gave up on
-    (`given_up`), ids in order. Any other container, one that failed, stopped or was not
-    reached, keeps its stored figures."""
+    for Linear, from the file id's channel for Slack and its repository for GitHub) among
+    those the engine gave up on (`given_up`), ids in order. Any other container, one that
+    failed, stopped or was not reached, keeps its stored figures."""
     by_container: dict[str, list[str]] = {}
     for item in given_up:
         if (cid := listed_in.get(item)) is not None:

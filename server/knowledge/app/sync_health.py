@@ -29,6 +29,7 @@ from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.knowledge.app import source_draw
+from server.knowledge.domain import source_containers
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.knowledge.domain.sync_health import SourceHealth
@@ -215,6 +216,28 @@ def health_row(
         sync_interval_s=int(settings.knowledge_source_sync_interval_seconds),
         age_factor=settings.knowledge_source_age_objective_factor,
         budget_paused_until=paused_until,
+    )
+
+
+def lagging_container(
+    src: KnowledgeSource,
+    detail: dict[str, Any],
+    containers_total: int,
+    now: datetime,
+    health: SourceHealth | None = None,
+) -> str:
+    """The name of `src`'s container past its freshness bound longest
+    (`source_containers.lagging`), from its sync-state `detail` as parsed, where its sync
+    block shows its containers (`containers_total`): '' while none is, for a block that
+    shows none (a mirrored, assigned or worker source's), and with no bound (a source an
+    admin paused). The bound is `health`'s, the one the list's entry and the org row
+    serve; without it, the one the source's health reads (`health_row`), which a budget
+    pause keeps."""
+    if not containers_total:
+        return ""
+    judged = health if health is not None else health_row(src, detail, now)
+    return source_containers.lagging(
+        detail.get(source_containers.CONTAINERS), lag_bound_s=judged.lag_bound_s, now=now
     )
 
 

@@ -60,7 +60,6 @@ from server.knowledge.api.models_source_health import (
     SourceListOrgOutput,
 )
 from server.knowledge.app import source_passes, sources, sync_health
-from server.knowledge.domain import source_containers
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
@@ -262,15 +261,9 @@ async def _judged(
             # As `sync_of` reads it: none for a record this build cannot read.
             probe=sync.get("probe"),
             last_success_age_s=success_age_s(s, details[s.source_id], h, now),
-            # Judged as knowledge.source.list judges it; none where its readers are shown
-            # no containers (a mirrored, assigned or worker source).
-            lagging_container=source_containers.lagging(
-                details[s.source_id].get(source_containers.CONTAINERS),
-                lag_bound_s=h.lag_bound_s,
-                now=now,
-            )
-            if sync.get("containers_total")
-            else "",
+            lagging_container=sync_health.lagging_container(
+                s, details[s.source_id], sync.get("containers_total", 0), now, h
+            ),
         )
         kept.append(_Kept(s, details[s.source_id], sync, row))
     return kept

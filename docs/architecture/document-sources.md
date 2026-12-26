@@ -702,14 +702,15 @@ repositories. Each of these containers keeps its own entry under the `containers
   `<owner>/<name>` and recorded at the end of the turn from the state the turn left it in
   (`github_repositories`). An `ok` repository is synced through the start of its listing
   of changes once that listing reached its end on this turn, and keeps its time
-  otherwise. A `rate_limited` one (the limit ended the turn) and a `no_access` one (GitHub
-  refused or did not answer, a page stayed stuck, or the repository was renamed) keep
-  their time, with the reason's code (`http_404`, `renamed`) as the error, and the turn
-  fails naming it as before. A repository the installation no longer lists
-  (`withdrawn_pending`) is `stopped` with `withdrawn`, so it never holds the source behind
-  while its issues wait to be retired. One removed from the source's items leaves the
-  containers at once, though its state entry stays until its issues are retired, and one
-  the turn did not reach keeps its entry.
+  otherwise. A `rate_limited` one (the limit ended the turn), with `rate_limited` as the
+  error, and a `no_access` one (GitHub refused or did not answer, a page stayed stuck, or
+  the repository was renamed), with the reason's code (`http_404`, `renamed`), keep their
+  time, and the turn fails naming it as before. A repository the installation no longer
+  lists (`withdrawn_pending`) is `stopped` with `withdrawn`, so it never holds the source
+  behind while its issues wait to be retired. One removed from the source's items leaves
+  the containers at once, though its state entry stays until its issues are retired. One
+  the turn did not reach, or whose own lookup a refused credential ended, keeps its
+  entry.
 - **Not reached.** A channel that a turn's legs did not reach keeps its entry as
   stored, its health included. One the source has that no turn has reached yet is
   recorded `ok`, never read, and named by its id until a turn reads its name. A turn
@@ -7154,7 +7155,9 @@ statements and census keys against these, and its tests pin each one:
   no migration. A build without them fails the turn when one container fails and
   writes the key back as it read it. A build that reads them takes the source's time
   from entries an older build's turns left unchanged, so a source that only older
-  builds synced reads `behind` until a newer build's turn reads its containers again
+  builds synced reads `behind` until a newer build's turn reads its containers again.
+  The reading and a GitHub source's records ship in one release, since a build that read
+  the entries without recording repositories would hold a GitHub source behind for good
   ([a source's containers](#a-sources-containers); rule 910 of
   [rolling upgrades](rolling-upgrades.md)).
 

@@ -234,6 +234,9 @@ class _Repository:
     written_pulls: set[str] = field(default_factory=set)  # the pull requests the turn wrote
     # The start of the turn's listing of changes, once it reached its end.
     listed_at: str = ""
+    # Its status is the turn's: False once a refused credential ended the turn at its own
+    # lookup, which leaves an earlier turn's status.
+    decided: bool = True
 
 
 @dataclass
@@ -339,24 +342,29 @@ def _note_repositories(
     result: sync.TurnResult, read: Iterable[_Repository], named: frozenset[str]
 ) -> None:
     """The source's repositories as its containers (`source_sync.TurnResult.container`),
-    each named by its `<owner>/<name>`: the ones the turn decided on by their status (a
-    withdrawn one `stopped`), with the reason's code as the error, an `ok` one synced
-    through the start of its listing of changes once that listing reached its end on this
-    turn; and each waiting issue under its repository. A repository no longer an item
-    keeps its entry only until its issues are retired, and is read no more, so it is none
-    of them."""
+    each named by its `<owner>/<name>`: each one whose status the turn decided by that
+    status (a withdrawn one `stopped`), with the reason's code as the error, an `ok` one
+    synced through the start of its listing of changes once that listing reached its end
+    on this turn; and each waiting issue under its repository. A repository no longer an
+    item is no container, though its `github_repositories` entry stays until its issues
+    are retired."""
     for repo in read:
         status = str(repo.state.get("status") or "")
-        if (health := _HEALTH.get(status)) is None:
-            continue  # not decided on this turn: it keeps its stored entry
-        reason = str(repo.state.get("status_reason") or status)
+        if not repo.decided or (health := _HEALTH.get(status)) is None:
+            continue  # no status of this turn's: it keeps its stored entry
+        if health == "ok":
+            error = ""
+        elif health == "rate_limited":
+            error = status  # `_limited` leaves the reason an earlier status gave
+        else:
+            # The code alone: a rename's reason names the repository's new name too.
+            error = str(repo.state.get("status_reason") or status).partition(":")[0]
         result.container(
             repo.key,
             name=repo.key,
             health=health,
             synced_through=(repo.listed_at or None) if health == "ok" else None,
-            # The code alone: a rename's reason names the repository's new name too.
-            error="" if health == "ok" else reason.partition(":")[0],
+            error=error,
         )
     result.container_ids = named
     result.listed_in = {f: r for f in result.waits if (r := _repository_of(f)) in named}
@@ -1086,6 +1094,7 @@ async def _access(
             _limited(result, state)
             return None
         except github_issues.CredentialRefused as e:
+            repo.decided = False
             result.fail("credential_invalid", sync.client_error(e))
             return None
         except github_issues.NotFound:

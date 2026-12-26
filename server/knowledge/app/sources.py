@@ -213,7 +213,6 @@ from server.knowledge.domain import (
     recording_scope,
     reference_rules,
     rolling,
-    source_containers,
 )
 from server.knowledge.domain import mail_guard as mail_rules
 from server.knowledge.domain import slack as slack_domain
@@ -1493,19 +1492,6 @@ def _shown_sync(
     return sync
 
 
-def _lagging(
-    sync: KnowledgeSourceSync, detail: Mapping[str, Any], lag_bound_s: int | None, now: datetime
-) -> str:
-    """The name of the container past `lag_bound_s` longest (`source_containers.lagging`) of
-    a block that shows the source's containers, from its sync-state `detail`: '' while none
-    is, with no bound (a paused source), and for a block that shows none."""
-    if not sync.containers_total:
-        return ""
-    return source_containers.lagging(
-        detail.get(source_containers.CONTAINERS), lag_bound_s=lag_bound_s, now=now
-    )
-
-
 async def _count_withheld(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
 ) -> None:
@@ -2199,8 +2185,8 @@ def _fill_rates(
         if (h := health.get(s.source_id)) is not None:
             entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
             entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
-            entry.sync.lagging_container = _lagging(
-                entry.sync, sync_details[s.name], h.lag_bound_s, now
+            entry.sync.lagging_container = sync_health.lagging_container(
+                s, sync_details[s.name], entry.sync.containers_total, now, h
             )
 
 
@@ -2714,11 +2700,11 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
-        if output.sync.containers_total:
-            # Inspect serves no health of its own: the bound the source's health reads,
-            # which a budget pause keeps, as the list's entry serves it.
-            bound = sync_health.health_row(src, detail, now).lag_bound_s
-            output.sync.lagging_container = _lagging(output.sync, detail, bound, now)
+        # Inspect serves no health of its own: judged against the bound the source's health
+        # reads, as the list's entry serves it.
+        output.sync.lagging_container = sync_health.lagging_container(
+            src, detail, output.sync.containers_total, now
+        )
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id

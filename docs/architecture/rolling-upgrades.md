@@ -22195,27 +22195,29 @@ in ClickHouse as before.
      it again after rolling forward. `tests/unit/test_decision_extract_discussion.py` checks
      the gate's call, and the mixed-version gate does not check this rule.
 
-910. **A source's containers** (no migration; the key `containers` of a Slack or Linear
-     source's sync state): N records each channel's or project's health and
-     synced-through time under the key, reads the source's time as the earlier of its
-     last turn and its live containers' earliest, and answers `sync.containers`,
-     `sync.containers_total` and `sync.lagging_container` on `knowledge.source.list`
-     and `knowledge.source.inspect`. N-1 does not read the key: a turn it runs fails the
-     source when one container fails, as before, and writes the key back as it read it.
-     So the entries keep the times of N's last turn, and a source whose turns run on N-1
-     for longer than its freshness bound reads `behind` on N, naming the container read
-     longest ago, until N's next turn reads its containers again. N-1 answers none of
-     the three fields, which a client reads as no containers. A mirrored source keeps
-     the entries under its mirror and their earliest time in its namespace row
+910. **A source's containers** (no migration; the key `containers` of a Slack, Linear or
+     GitHub source's sync state): N records each channel's, project's or repository's
+     health and synced-through time under the key, reads the source's time as the
+     earlier of its last turn and its live containers' earliest, and answers
+     `sync.containers`, `sync.containers_total` and `sync.lagging_container` on
+     `knowledge.source.list` and `knowledge.source.inspect`, and each row's
+     `lagging_container` on `knowledge.source.list_org`. N-1 does not read the key: a
+     turn it runs fails the source when one container fails, as before, and writes the
+     key back as it read it. So the entries keep the times of N's last turn, and a
+     source whose turns run on N-1 for longer than its freshness bound reads `behind` on
+     N, naming the container read longest ago, until N's next turn reads its containers
+     again. N-1 answers none of the four fields, which a client reads as no containers
+     and Health → Sources as no `Behind:` line. A mirrored source keeps the entries
+     under its mirror and their earliest time in its namespace row
      (`containers_synced_through`); N-1's turn writes that row without the key, so its
      coverage reads the last turn alone, as N-1 reads it, until N's next turn. A Slack
      channel's entry gains `walk_owed`, which N-1 keeps as stored, as it keeps every key
-     it does not know. A GitHub source's turn on N records each repository under the key
-     as a channel's is, and N-1's turn writes those entries back as it read them, so a
-     repository keeps N's last time as a channel does. N answers each row's
-     `lagging_container` on `knowledge.source.list_org`; N-1 answers none, which
-     Health → Sources reads as no `Behind:` line. N-1 ignores the keys, so a rollback
-     needs no data change. `tests/unit/test_source_containers.py`,
+     it does not know. N-1 ignores the keys, so a rollback needs no data change. N reads
+     the key and records a GitHub source's repositories in one release: reverting the
+     repositories' records alone would leave a build that reads a GitHub source's
+     entries as N last wrote them and judges the source `behind` once they pass its
+     bound, so such a revert also removes the key from every GitHub source's sync state.
+     `tests/unit/test_source_containers.py`,
      `tests/unit/test_container_cursors.py`,
      `tests/unit/test_knowledge_source_sync_github.py` and
      `tests/unit/test_source_health.py` check N's side, and the mixed-version gate does
