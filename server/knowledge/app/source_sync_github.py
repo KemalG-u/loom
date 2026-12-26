@@ -57,10 +57,10 @@ is read at most once a full interval; the turns between read it as far as it nam
 source's.
 
 Each repository is a container of the source (`source_containers`), which the turn records
-at its end (`_note_repositories`): one it decided on keeps its status as its health, a
-withdrawn one is `stopped`, and an `ok` one is synced through the start of its listing of
-changes once that listing reached its end, so the source is as current as the repository
-read longest ago.
+at its end (`_note_repositories`): one whose status this turn set keeps that status as its
+health, a withdrawn one is `stopped`, and an `ok` one is synced through the start of its
+listing of changes once that listing reached its end, so the source is as current as the
+repository read longest ago.
 
 A stored issue is retired only on evidence of its own. A full listing that reaches its end
 is followed by a sweep of the repository's stored issues the turn did not list: GitHub is
@@ -234,9 +234,9 @@ class _Repository:
     written_pulls: set[str] = field(default_factory=set)  # the pull requests the turn wrote
     # The start of the turn's listing of changes, once it reached its end.
     listed_at: str = ""
-    # Its status is the turn's: False once a refused credential ended the turn at its own
+    # Its status is this turn's: False once a refused credential ended the turn at its own
     # lookup, which leaves an earlier turn's status.
-    decided: bool = True
+    status_known: bool = True
 
 
 @dataclass
@@ -341,16 +341,17 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
 def _note_repositories(
     result: sync.TurnResult, read: Iterable[_Repository], named: frozenset[str]
 ) -> None:
-    """The source's repositories as its containers (`source_sync.TurnResult.container`),
-    each named by its `<owner>/<name>`: each one whose status the turn decided by that
-    status (a withdrawn one `stopped`), with the reason's code as the error, an `ok` one
-    synced through the start of its listing of changes once that listing reached its end
-    on this turn; and each waiting issue under its repository. A repository no longer an
-    item is no container, though its `github_repositories` entry stays until its issues
-    are retired."""
+    """Record the source's repositories as its containers
+    (`source_sync.TurnResult.container`), each named by its `<owner>/<name>`.
+
+    A repository whose status this turn set has that status as its health (withdrawn:
+    `stopped`) and the reason's code as its error. An `ok` one is synced through the start
+    of its listing of changes once that listing reached its end on this turn. A waiting
+    issue counts under its repository. A repository no longer an item is no container,
+    though its `github_repositories` entry stays until its issues are retired."""
     for repo in read:
         status = str(repo.state.get("status") or "")
-        if not repo.decided or (health := _HEALTH.get(status)) is None:
+        if not repo.status_known or (health := _HEALTH.get(status)) is None:
             continue  # no status of this turn's: it keeps its stored entry
         if health == "ok":
             error = ""
@@ -1094,7 +1095,7 @@ async def _access(
             _limited(result, state)
             return None
         except github_issues.CredentialRefused as e:
-            repo.decided = False
+            repo.status_known = False
             result.fail("credential_invalid", sync.client_error(e))
             return None
         except github_issues.NotFound:

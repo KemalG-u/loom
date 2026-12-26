@@ -661,8 +661,10 @@ reason is the one to act on.
 ### A source's containers
 
 A Slack source reads channels, a Linear source reads projects and a GitHub source reads
-repositories. Each of these containers keeps its own entry under the `containers` key of the source's sync-state
-`detail`, so one that fails holds only itself:
+repositories. Each of these containers keeps its own entry under the `containers` key of
+the source's sync-state `detail`. A Slack channel or Linear project that fails holds only
+itself. A GitHub repository that cannot be read is recorded `no_access` with its own time
+and fails the turn naming it, so the source reads `not_syncing`. An entry holds:
 
 | Field                               | What it holds                                                                                                                                                                                           |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -702,15 +704,16 @@ repositories. Each of these containers keeps its own entry under the `containers
   `<owner>/<name>` and recorded at the end of the turn from the state the turn left it in
   (`github_repositories`). An `ok` repository is synced through the start of its listing
   of changes once that listing reached its end on this turn, and keeps its time
-  otherwise. A `rate_limited` one (the limit ended the turn), with `rate_limited` as the
-  error, and a `no_access` one (GitHub refused or did not answer, a page stayed stuck, or
-  the repository was renamed), with the reason's code (`http_404`, `renamed`), keep their
-  time, and the turn fails naming it as before. A repository the installation no longer
-  lists (`withdrawn_pending`) is `stopped` with `withdrawn`, so it never holds the source
-  behind while its issues wait to be retired. One removed from the source's items leaves
-  the containers at once, though its state entry stays until its issues are retired. One
-  the turn did not reach, or whose own lookup a refused credential ended, keeps its
-  entry.
+  otherwise. A `no_access` one (GitHub refused or did not answer, a page stayed stuck, or
+  the repository was renamed) keeps its time with the reason's code as the error
+  (`http_404`, `renamed`), and fails the turn naming it, so the source reads
+  `not_syncing`. A rate limit ends the turn `rate_limited` without naming a repository;
+  the one it stopped in keeps its time with `rate_limited` as the error. A repository the
+  installation no longer lists (`withdrawn_pending`) is `stopped` with `withdrawn`, so it
+  never holds the source behind while its issues wait to be retired. One removed from the
+  source's items leaves the containers at once, though its state entry stays until its
+  issues are retired. One the turn did not reach, or whose own lookup a refused
+  credential ended, keeps its entry.
 - **Not reached.** A channel that a turn's legs did not reach keeps its entry as
   stored, its health included. One the source has that no turn has reached yet is
   recorded `ok`, never read, and named by its id until a turn reads its name. A turn
@@ -741,8 +744,8 @@ repositories. Each of these containers keeps its own entry under the `containers
   `sync.lagging_container`, judged against the entry's own `sync.lag_bound_s`, which
   `inspect` reads from the source's health; `knowledge.source.list_org` names it on each
   org row (`lagging_container`) against the row's bound, so every surface names the same
-  container at the same time. A Linear project is named by its id, because the turn reads
-  no project name. The health line of `loom knowledge source list` ends with the
+  container at the same time. A Linear project is named by its id, because the turn
+  reads no project name. The health line of `loom knowledge source list` ends with the
   container behind longest; an entry that carries no health gets a
   `<name>: behind in <container>` line of its own. The dashboard shows a table of the
   containers in the source's details and a `Behind:` line on its row in Library → Sources
@@ -750,8 +753,9 @@ repositories. Each of these containers keeps its own entry under the `containers
   namespace admin alike. A mirrored source shows none of them, as it shows none of its
   counts, nor does a source assigned to a worker subject or synced by a worker.
 - **Failing items.** Each turn records each document's container (the project that
-  listed it, or the channel or repository its file id names), and the record counts the `file_waits`
-  entries given up on under their container; the map keeps its one entry per document.
+  listed it, or the channel or repository its file id names), and the record counts the
+  `file_waits` entries given up on under their container; the map keeps its one entry
+  per document.
   A container the turn did not record `ok` (one that failed, stopped or was not
   reached) keeps its stored count.
 - **Other kinds.** Google Drive and Notion list a source as one stream, a changes feed or
@@ -7156,9 +7160,9 @@ statements and census keys against these, and its tests pin each one:
   writes the key back as it read it. A build that reads them takes the source's time
   from entries an older build's turns left unchanged, so a source that only older
   builds synced reads `behind` until a newer build's turn reads its containers again.
-  The reading and a GitHub source's records ship in one release, since a build that read
-  the entries without recording repositories would hold a GitHub source behind for good
-  ([a source's containers](#a-sources-containers); rule 910 of
+  A build that reads the entries but records no repository holds a GitHub source behind
+  for good, so a revert or a rollback to one also removes the key from every GitHub
+  source's sync state ([a source's containers](#a-sources-containers); rule 910 of
   [rolling upgrades](rolling-upgrades.md)).
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),

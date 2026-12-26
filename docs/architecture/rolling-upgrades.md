@@ -22212,11 +22212,12 @@ in ClickHouse as before.
      (`containers_synced_through`); N-1's turn writes that row without the key, so its
      coverage reads the last turn alone, as N-1 reads it, until N's next turn. A Slack
      channel's entry gains `walk_owed`, which N-1 keeps as stored, as it keeps every key
-     it does not know. N-1 ignores the keys, so a rollback needs no data change. N reads
-     the key and records a GitHub source's repositories in one release: reverting the
-     repositories' records alone would leave a build that reads a GitHub source's
+     it does not know. N-1 ignores the keys, so a rollback needs no data change. A build
+     that reads the key but records no repository (a revert of the repositories' records
+     alone, or a release that carried the reading without them) reads a GitHub source's
      entries as N last wrote them and judges the source `behind` once they pass its
-     bound, so such a revert also removes the key from every GitHub source's sync state.
+     bound, so a revert or a rollback to such a build also removes the key from every
+     GitHub source's sync state.
      `tests/unit/test_source_containers.py`,
      `tests/unit/test_container_cursors.py`,
      `tests/unit/test_knowledge_source_sync_github.py` and

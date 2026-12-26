@@ -2527,8 +2527,8 @@ turn's status and error, and for a status that names its remedy what to do; as a
 admin, `loom knowledge source list` shows the same within one namespace, and prints a line
 on stderr for each source whose upstream API is turned off. A late source's row names
 the container it lags in (`Behind: <name>`, a Linear project by its id), and the source's
-details in Library → Sources list every container with its health, synced-through time
-and error code.
+details in Library → Sources list up to 50 containers, failing and behind first, with
+their health, synced-through time and error code.
 
 Causes and remedies:
 
@@ -2546,10 +2546,12 @@ Causes and remedies:
   sources over credentials.
 - One container behind: a channel, project or repository that cannot be read keeps its
   synced-through time while the source's others advance, and its error code says why
-  (`channel_not_found`, `not_found`, `http_404`, `renamed`). Invite the app to the channel,
-  grant the repository to the installation, or remove the container from the source's
-  items; a stopped one (an archived channel, a repository the installation no longer
-  lists) never holds the source behind
+  (`channel_not_found`, `not_found`, `http_404`, `renamed`). A GitHub repository that
+  cannot be read also fails the turn naming it (`no_access: <owner>/<name>`), so the
+  source reads `not_syncing`. Invite the app to the channel, grant the repository to the
+  installation, or remove the container from the source's items; a stopped one (an
+  archived channel, a repository the installation no longer lists) never holds the source
+  behind
   ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 - More work than the passes reach: each workers pod (the leader alone without Postgres)
   runs up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once, and a pass starts no

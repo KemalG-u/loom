@@ -1764,7 +1764,9 @@ class KnowledgeSourceApiVersionHeld(BaseModel):
 class KnowledgeSourceContainer(BaseModel):
     """One container of a source: a Slack channel, a Linear project or a GitHub repository.
 
-    It keeps its own health and synced-through time, so its failure holds it alone."""
+    It keeps its own health and synced-through time. A Slack channel or Linear project that
+    fails holds only itself. A GitHub repository that cannot be read is recorded `no_access`
+    with its own time and fails the turn naming it, so the source reads `not_syncing`."""
 
     id: str = Field(
         ...,
