@@ -51,23 +51,29 @@ def notice_state(detail: dict[str, Any]) -> str | None:
     """The shown status when it is failing, else "ok": a never-run or cleared, ok,
     importing or provider-removed status, and a rate-limited or budget-unavailable turn
     that listed or wrote a document (a worker source's rate-limited turn,
-    `source_worker_schedule.rate_limited`, by its commit's `counts`). None, which leaves
-    the record as it is, for such a turn that listed and wrote nothing, and for a status
-    this build does not know (`sync_health.KNOWN`)."""
+    `source_worker_schedule.rate_limited`, by the `counts` of its last commit). None,
+    which leaves the record as it is, for such a turn that listed and wrote nothing, for
+    a worker commit partway through the turn after one, and for a status this build does
+    not know (`sync_health.KNOWN`)."""
     status: str = sync_of_state(detail).get("status", "")
     if status not in KNOWN:
         return None
     if status in _HELD:
         return OK if _counted(detail, "documents_seen", "changed") else None
     if rate_limited(status, detail.get("reason")):
+        # A commit writes the running turn's counts, but its status only on the turn's last
+        # commit (`turn_done`): before that, the counts are of a later turn than the status.
         counts = detail.get("counts")
-        return OK if isinstance(counts, dict) and _counted(counts, "listed", "uploaded") else None
+        if detail.get("turn_done") is not True or not isinstance(counts, dict):
+            return None
+        return OK if _counted(counts, "listed", "uploaded") else None
     return status if status in FAILING else OK
 
 
-def _counted(counts: dict[str, Any], *keys: str) -> bool:
-    """Whether any of `keys` counts a document."""
-    return any(isinstance(n := counts.get(k), int) and n > 0 for k in keys)
+def _counted(values: dict[str, Any], *keys: str) -> bool:
+    """Whether any of `keys` in `values`, a sync detail or a commit's counts, counts a
+    document."""
+    return any(isinstance(n := values.get(k), int) and n > 0 for k in keys)
 
 
 def noted(

@@ -3927,12 +3927,20 @@ writes sends nothing from this one (`source_notices.record`).
   a rate limit or an unanswered budget store stopped (`rate_limited` or
   `upstream_budget_unavailable`, and a worker source's `failed` turn with reason
   `rate_limited`) reads `ok` when it listed or wrote a document first (`documents_seen` or
-  `changed`, a worker commit's `counts.listed` or `counts.uploaded`): the upstream
-  answered it. One that listed and wrote nothing has no notice state. It sends nothing
-  and leaves the record as it is, so a failing source whose first call meets a rate limit
-  between two failures sends no recovery. A status outside `sync_health.KNOWN`, which a
-  newer build wrote during a rolling upgrade, does the same, so an older replica never
-  reads a newer failing status as a recovery.
+  `changed`; for a worker source, `counts.listed` or `counts.uploaded` of the turn's last
+  commit, the one that writes its status): the upstream answered it. One that listed and
+  wrote nothing has no notice state, nor has a worker commit partway through the turn
+  after it, whose counts are of that later turn. It sends nothing and leaves the record
+  as it is, so a failing source whose first call meets a rate limit between two failures
+  sends no recovery. A status outside `sync_health.KNOWN`, which a newer build wrote
+  during a rolling upgrade, does the same, so an older replica never reads a newer
+  failing status as a recovery.
+- **Sync health differs on one turn.** A worker source's rate-limited turn ends `failed`,
+  and the Library row, the catalogue card and a read's coverage read every `failed` turn
+  of a worker source as not syncing (`source_worker_schedule.source_freshness`), while
+  its notice treats it as a native `rate_limited` turn. A worker source whose every turn
+  meets a rate limit on its first call reads not syncing there and sends no failure
+  notice; a native source in the same case reads by the age of its last sync.
 - **Where.** The writes that end a turn or edit a status record the notice in the detail
   they write (`source_notices.Notices.recorded`): a native turn's `_write_state`, a worker
   source's commit and `edit_sync_detail`. The record is made inside the sources lease,

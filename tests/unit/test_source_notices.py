@@ -18,6 +18,13 @@ T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 SPACING_S = 300
 
 
+def _limited(*, done: bool = True, **counts: int) -> dict[str, Any]:
+    """A worker source's detail after a commit, its last turn rate-limited: `failed` with
+    the reason, and the counts of the commit, the turn's last one (the one that wrote
+    the status) when `done`."""
+    return {"status": "failed", "reason": "rate_limited", "turn_done": done, "counts": counts}
+
+
 @pytest.mark.parametrize("status", sorted(FAILING))
 def test_a_failing_status_is_its_own_notice_state(status: str) -> None:
     assert notice_state({"status": status}) == status
@@ -43,8 +50,10 @@ def test_a_governance_block_reads_blocked_whatever_the_turn_left() -> None:
         {"status": "upstream_budget_unavailable", "documents_seen": 0, "changed": 0},
         # A worker source's turn its upstream rate-limited ends `failed` with the reason;
         # it waits out the limit as a native `rate_limited` turn does.
-        {"status": "failed", "reason": "rate_limited"},
-        {"status": "failed", "reason": "rate_limited", "counts": {"listed": 0, "uploaded": 0}},
+        _limited(),
+        _limited(listed=0, uploaded=0),
+        # A commit partway through the next turn: its counts are not of the limited turn.
+        _limited(done=False, listed=20),
     ],
 )
 def test_a_turn_a_limit_stopped_before_it_listed_or_wrote_has_no_notice_state(
@@ -59,8 +68,8 @@ def test_a_turn_a_limit_stopped_before_it_listed_or_wrote_has_no_notice_state(
         {"status": "rate_limited", "documents_seen": 20, "changed": 0},
         {"status": "rate_limited", "documents_seen": 0, "changed": 5},
         {"status": "upstream_budget_unavailable", "documents_seen": 20, "changed": 3},
-        {"status": "failed", "reason": "rate_limited", "counts": {"listed": 20}},
-        {"status": "failed", "reason": "rate_limited", "counts": {"uploaded": 5}},
+        _limited(listed=20),
+        _limited(uploaded=5),
     ],
 )
 def test_a_turn_a_limit_stopped_after_it_listed_or_wrote_reads_ok(detail: Any) -> None:

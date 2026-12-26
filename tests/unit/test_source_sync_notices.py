@@ -25,7 +25,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.knowledge.domain.sync_health import FAILING
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
-from tests.unit.test_source_worker_ops import _claim, _done, _sync_now, _World
+from tests.unit.test_source_worker_ops import _claim, _commit, _done, _sync_now, _World
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 NAME = "design-decks"
@@ -313,6 +313,24 @@ def test_a_rate_limited_commit_that_listed_documents_ends_the_failure(
     counts = {"listed": 20, "uploaded": 5}
     _done(_claim().claim, listing="partial", error="rate_limited", counts=counts)
     assert _states(announced) == [("ok", "failed"), ("failed", "ok")]
+
+
+def test_a_commit_partway_through_a_turn_is_no_recovery_from_a_rate_limited_one(
+    world: _World, announced: _Announced
+) -> None:
+    """A commit writes the running turn's counts, but its status only on the turn's last
+    commit: the next turn's first commit, which listed documents, beside the last turn's
+    rate-limited status is no recovery."""
+    world.assign()
+    _done(_claim().claim, listing="partial", error="upstream_unavailable")
+    world.tick(SPACING_S + 1)
+    _sync_now()
+    _done(_claim().claim, listing="partial", error="rate_limited")
+    world.tick(SPACING_S + 1)
+    _sync_now()
+    _commit(_claim().claim, counts={"listed": 20})
+    assert world.detail()["reason"] == "rate_limited"
+    assert _states(announced) == [("ok", "failed")]
 
 
 @pytest.mark.parametrize("status", sorted(FAILING))
