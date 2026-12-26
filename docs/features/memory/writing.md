@@ -1831,7 +1831,9 @@ state. A turn that synced, a first import and a turn that never ran read as `ok`
 that a rate limit or an unanswered upstream budget stopped reads as `ok` when it listed or
 wrote a document first, and otherwise sends nothing: it neither fails nor recovers the
 source. A worker source whose turns stop at a rate limit before they list anything reads
-not syncing in Library → Sources, yet sends no event. The event names the source by
+not syncing in Library → Sources, yet sends no event. A token refused as revoked sends
+`credential_invalid`, and no further event when its status reads `credential_revoked` a
+day later. The event names the source by
 `source_id`, which
 `knowledge.source.list` answers beside its name, and carries the state it left, the one
 it entered and the `actor` of the write that moved it; no name, error text, memory,

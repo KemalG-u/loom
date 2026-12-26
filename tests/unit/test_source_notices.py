@@ -146,7 +146,8 @@ def test_a_move_between_two_failing_states_is_noticed() -> None:
 
 def test_a_refused_token_that_turns_revoked_after_a_day_stays_failing() -> None:
     """A token refused as revoked reads `credential_invalid`, then the revoked status once
-    its clock ran a day: a move between two failing states, never a recovery."""
+    its clock ran a day, which is outside `sync_health.KNOWN`: it sends nothing and keeps
+    the refusal's record, never a recovery, so the new token's first sync recovers."""
     detail: dict[str, Any] = {}
     keys = source_revocation.note_turn(detail, refused_code="token_revoked", now=T0)
     refused = source_revocation.status_of(keys, T0)
@@ -154,8 +155,10 @@ def test_a_refused_token_that_turns_revoked_after_a_day_stays_failing() -> None:
     later = T0 + source_revocation.REVOKED_AFTER
     revoked = source_revocation.status_of(keys, later)
     assert (refused, revoked) == ("credential_invalid", source_revocation.STATUS)
-    notice = _write(detail, revoked, later)
-    assert notice is not None and (notice.previous, notice.state) == (refused, revoked)
+    assert _write(detail, revoked, later) is None
+    assert detail[NOTIFIED]["state"] == refused
+    back = _write(detail, "ok", later + timedelta(seconds=1))
+    assert back is not None and (back.previous, back.state) == (refused, "ok")
 
 
 def test_a_flapping_source_is_noticed_once_each_way_per_spacing() -> None:

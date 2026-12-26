@@ -3932,9 +3932,10 @@ writes sends nothing from this one (`source_notices.record`).
   wrote nothing has no notice state, nor has a worker commit partway through the turn
   after it, whose counts are of that later turn. It sends nothing and leaves the record
   as it is, so a failing source whose first call meets a rate limit between two failures
-  sends no recovery. A status outside `sync_health.KNOWN`, which a newer build wrote
-  during a rolling upgrade, does the same, so an older replica never reads a newer
-  failing status as a recovery.
+  sends no recovery. A status outside `sync_health.KNOWN` does the same: one a newer
+  build wrote during a rolling upgrade, so an older replica never reads a newer failing
+  status as a recovery, and `credential_revoked`, so a token refused as revoked for a
+  day keeps the `credential_invalid` notice it entered first.
 - **Sync health differs on one turn.** A worker source's rate-limited turn ends `failed`,
   and the Library row, the catalogue card and a read's coverage read every `failed` turn
   of a worker source as not syncing (`source_worker_schedule.source_freshness`), while

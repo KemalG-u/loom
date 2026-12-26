@@ -6,17 +6,18 @@ reads `blocked`) when that status is failing (`sync_health.FAILING`), and `ok` w
 source synced or its failure was cleared. A turn stopped by a rate limit, or by a budget
 store that did not answer, is `ok` when it listed or wrote a document first: the
 upstream answered it. One that listed and wrote nothing has none, so a failing source
-whose first call meets a rate limit is no recovery; nor has a status this build does not
-know, which a newer build wrote. Both send nothing and leave the record to the next
-status that has one. The sync detail keeps the state the last notice was sent for,
-`notified: {state, at, sent}`, written with the status it describes, so each write
-compares with it and not with the previous status: a write that changed a status without
-a notice is caught up by the next write that sends one. A transition sent within the
-spacing is not sent again, which holds a flapping source to one notice each way per
-spacing; its state is left as it was, so the first write after the spacing catches up. A
-move into a state that starts no turn until a person acts is sent within the spacing
-too: no write follows it to catch it up, and only the person's act can end it, so it
-cannot flap.
+whose first call meets a rate limit is no recovery; nor has a status outside
+`sync_health.KNOWN`: a newer build's, or a token refused as revoked for a day
+(`credential_revoked`), which keeps the refusal's record. Both send nothing and leave
+the record to the next status that has one. The sync detail keeps the state the last
+notice was sent for, `notified: {state, at, sent}`, written with the status it
+describes, so each write compares with it and not with the previous status: a write that
+changed a status without a notice is caught up by the next write that sends one. A
+transition sent within the spacing is not sent again, which holds a flapping source to
+one notice each way per spacing; its state is left as it was, so the first write after
+the spacing catches up. A move into a state that starts no turn until a person acts is
+sent within the spacing too: no write follows it to catch it up, and only the person's
+act can end it, so it cannot flap.
 """
 
 from __future__ import annotations
@@ -53,8 +54,8 @@ def notice_state(detail: dict[str, Any]) -> str | None:
     that listed or wrote a document (a worker source's rate-limited turn,
     `source_worker_schedule.rate_limited`, by the `counts` of its last commit). None,
     which leaves the record as it is, for such a turn that listed and wrote nothing, for
-    a worker commit partway through the turn after one, and for a status this build does
-    not know (`sync_health.KNOWN`)."""
+    a worker commit partway through the turn after one, and for a status outside
+    `sync_health.KNOWN` (a newer build's, `credential_revoked`)."""
     status: str = sync_of_state(detail).get("status", "")
     if status not in KNOWN:
         return None
