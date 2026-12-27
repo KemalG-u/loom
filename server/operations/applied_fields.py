@@ -129,6 +129,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.
     "conversation.search": {"page": ""},
+    # A server a release behind counts none of the caller's kept rows, names `kept_count`
+    # in `ignored_args` and answers no `kept`.
+    "context.pack": {"kept_count": "kept"},
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
     "cost.summary": {"measures": ""},

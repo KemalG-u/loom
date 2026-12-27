@@ -5589,6 +5589,7 @@ export interface ContextPackInput {
   vocabulary_seen?: string[];
   vocabulary_query?: string | null;
   vocabulary_manifest?: boolean;
+  kept_count?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -5767,6 +5768,12 @@ export interface OutOfDateGap {
   once?: boolean;
 }
 
+export interface KeptCount {
+  count?: number;
+  capped?: boolean;
+  link?: string;
+}
+
 export interface VocabularyManifest {
   version?: 1;
   label: string;
@@ -5821,6 +5828,7 @@ export interface ContextPackOutput {
   partial_reason?: string;
   scoped_ended?: ScopedEnded | null;
   out_of_date?: OutOfDateSlot | null;
+  kept?: KeptCount | null;
   coverage?: Coverage | null;
   vocabulary_manifest?: VocabularyManifest | null;
   applied?: Applied[];
@@ -33699,7 +33707,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "content.screen_terms.set", group: "content", method: "screenTermsSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "context.fetch", group: "context", method: "fetch", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "context.offload", group: "context", method: "offload", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"kept_count": "kept", "audience": "audience"} },
   { name: "conversation.append", group: "conversation", method: "append", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false },
   { name: "conversation.compact", group: "conversation", method: "compact", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "conversation.create", group: "conversation", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30, audit: false, readOnly: false },

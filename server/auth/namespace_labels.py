@@ -1135,6 +1135,21 @@ SELECT label_set_id, input_namespaces
 FROM loom.label_sets
 WHERE org = $1 AND namespace = $2 AND label_set_id = ANY($3::bigint[])
 """
+# The live label sets of any shadow whose entries hold one entry, in the org's range.
+_SETS_HOLDING_SQL: Final = """
+SELECT namespace, label_set_id
+FROM loom.label_sets FINAL
+WHERE org = {org:String} AND has(input_namespaces, {entry:String}) AND removed = 0
+ORDER BY namespace, label_set_id
+LIMIT {cap:UInt64}
+"""
+_SETS_HOLDING_PG: Final = """
+SELECT namespace, label_set_id
+FROM loom.label_sets
+WHERE org = $1 AND $2 = ANY(input_namespaces) AND NOT removed
+ORDER BY namespace, label_set_id
+LIMIT $3
+"""
 
 
 # The cache kind of `review_names`: no write moves its watermark, so a label set written
@@ -1586,6 +1601,25 @@ async def scope_with_items(
     except Exception as e:  # noqa: BLE001 — an unread grant counts no row
         log.warning("label scope of org %s unread: %s", log_value(org), error_summary(e))
         return LabelScope(targets=names)
+
+
+async def kept_sets(org: str, person: str) -> dict[str, frozenset[int]]:
+    """The ids of the org's live label sets whose entries hold `person`'s kept entry
+    (`label_scope.kept_entry`), by shadow: one read of the org's sets (from Postgres under
+    its authority), the first `SETS_READ_MAX` by shadow and id. Whether the request still
+    reads any of them is its scope's to say. Raises what the read raises."""
+    entry = label_scope.kept_entry(person)
+    if pg.enabled():
+        rows = await pg.fetch_rows(_SETS_HOLDING_PG, org, entry, SETS_READ_MAX)
+    else:
+        with ch.query_tag("labels.kept_sets"):
+            rows = await ch.get_client().query_all(
+                _SETS_HOLDING_SQL, {"org": org, "entry": entry, "cap": SETS_READ_MAX}
+            )
+    out: dict[str, set[int]] = {}
+    for r in rows:
+        out.setdefault(str(r["namespace"]), set()).add(set_ids.u64(int(r["label_set_id"])))
+    return {shadow: frozenset(ids) for shadow, ids in out.items()}
 
 
 async def _per_item_sets(

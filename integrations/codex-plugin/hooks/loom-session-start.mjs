@@ -37,7 +37,9 @@
 // `record_sessions` on, the hook also turns recording on in an own namespace
 // whose switch nobody ever set (`recordOnce`). The pack also returns the team
 // vocabulary's manifest, which the hook keeps in the session's files for the
-// prompt and file hooks (lib/vocabulary.mjs).
+// prompt and file hooks (lib/vocabulary.mjs), and counts the person's rows kept
+// in their own scope, which one line says after the other notices, or after the
+// primer where the host shows none, never inside it (`keptLine`).
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -131,6 +133,7 @@ import {
   headerMay,
   indexStatusBody,
   instructionsRouteCode,
+  keptLine,
   localFirstBlock,
   renderPrimer,
   matchNoteLine,
@@ -146,6 +149,7 @@ import {
   scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
+  startOutputWithKept,
   staleMirrorLine,
   startPackBody,
   unfitBundleLine,
@@ -625,7 +629,9 @@ async function main() {
     tokenBudget,
   });
   const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
-  process.stdout.write(sessionStartOutput(primer, notice));
+  // The person's kept rows, counted by the pack: after the other notices, never in the primer.
+  const kept = keptLine(result?.kept, { serverUrl });
+  process.stdout.write(startOutputWithKept(primer, notice, kept, { systemMessage: ownsMcpEntry() }));
   const likely = result ? await likelyUsedLib() : null;
   if (likely) {
     // The primer's cut can leave out a row that the pack holds.

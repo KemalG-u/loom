@@ -429,6 +429,7 @@ test("the pack of a session whose prompt recall is ahead sends no query and rest
     session_block: "session:loom",
     session_id: "s1",
     attention_slot: true,
+    kept_count: true,
     vocabulary_manifest: true,
   };
   for (const options of [{}, { recallAhead: false }]) {

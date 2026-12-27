@@ -1,0 +1,269 @@
+// A write the server holds because the record of the session's reads cannot be
+// read (503 `derivation_pending`, or `run_label_unavailable`) is kept whole and
+// sent again, unchanged, once it is due: never rebuilt from the transcript.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { durablePath, readDurable, sweepDurable, writeDurable } from "../lib/durable-state.mjs";
+import { RESEND_MAX, resendHeld, runFlushJob } from "../lib/flush-job.mjs";
+import { HELD_MAX, dueHeld, heldFor, heldMayGo, heldWaitMs, holdWrite } from "../lib/held-writes.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
+import { hostEnv } from "./host-env.mjs";
+
+const CAPTURE = fileURLToPath(new URL("../hooks/loom-capture.mjs", import.meta.url));
+const FLUSHER = fileURLToPath(new URL("../hooks/loom-flush.mjs", import.meta.url));
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+const SERVER = "https://loom.example.com";
+
+const pending = (extra = {}) => ({
+  status: 503,
+  body: {
+    detail: {
+      code: "BACKEND_UNAVAILABLE",
+      message: "the record of the run's reads could not be read",
+      reason: "derivation_pending",
+      retry_after_s: 5,
+      retryable: true,
+      outcome_unknown: false,
+      ...extra,
+    },
+  },
+});
+const OK = { status: 200, body: { stored: true } };
+
+/** A fresh home whose durable state the held writes go to. */
+function home() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-held-")));
+  return { dir, env: { HOME: dir } };
+}
+
+const heldDir = (env) => path.dirname(durablePath("held", "-", { env }));
+const heldFiles = (env) => {
+  try {
+    return fs.readdirSync(heldDir(env));
+  } catch {
+    return [];
+  }
+};
+const entries = (env) =>
+  heldFiles(env)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => readDurable(path.join(heldDir(env), name)).value);
+
+const OBSERVATION = { org: "acme", namespace: "dev", agent: "claude-code", content: "ran the tests", tags: ["t"] };
+
+test("only a 503 for an unreadable record that a resend can pass holds a write", () => {
+  assert.equal(heldFor(pending()), true);
+  assert.equal(heldFor(pending({ reason: "run_label_unavailable", cause: "store_unavailable" })), true);
+  // A run that lost reads passes only from a new run: no resend passes.
+  assert.equal(heldFor(pending({ retryable: false, category: "configuration" })), false);
+  assert.equal(heldFor(pending({ reason: "governance_outbox_unavailable" })), false);
+  assert.equal(heldFor({ status: 422, body: { detail: { reason: "derivation_pending" } } }), false);
+  assert.equal(heldFor({ status: 0, body: null, code: "ECONNREFUSED" }), false);
+  assert.deepEqual([0, 1, 2, 7, 30].map(heldWaitMs), [30_000, 60_000, 120_000, 3_600_000, 3_600_000]);
+});
+
+test("a window the server holds is kept as it was sent and its cursor is not rolled back", async () => {
+  const cursor = new Map([["/c", "40"]]);
+  const io = { read: (p) => cursor.get(p) ?? "", write: (p, n) => cursor.set(p, String(n)) };
+  const held = [];
+  const body = { org: "acme", namespace: "dev", messages: [{ role: "user", content: "hi" }], extra_tags: [] };
+  const job = {
+    posts: [{ op: "memory.set_from_messages", body, headers: { "x-loom-repo": "r" } }],
+    cursorPath: "/c",
+    advanceTo: 40,
+    rollbackTo: 10,
+    derivation: { session_id: "s1", cause: "" },
+  };
+  const out = await runFlushJob(structuredClone(job), {
+    post: async () => pending(),
+    cursor: io,
+    hold: (...args) => (held.push(args), true),
+  });
+  assert.deepEqual(out.outcomes, ["refused"]);
+  assert.deepEqual(held, [["memory.set_from_messages", body, { "x-loom-repo": "r" }, "s1"]]);
+  assert.equal(cursor.get("/c"), "40", "the next window starts after the held one");
+  // A hold that could not be kept rolls back as any refusal does, and so does a 503 no resend passes.
+  for (const [answer, hold] of [
+    [pending(), () => false],
+    [pending({ retryable: false }), () => true],
+  ]) {
+    cursor.set("/c", "40");
+    await runFlushJob(structuredClone(job), { post: async () => answer, cursor: io, hold });
+    assert.equal(cursor.get("/c"), "10");
+  }
+});
+
+test("a held write goes again unchanged once due, with its wait doubled while the server holds it", async () => {
+  const { env } = home();
+  const now = 1_000_000;
+  assert.equal(
+    holdWrite("observe.record", OBSERVATION, { session: "", serverUrl: SERVER, token: TOKEN, now, env }),
+    true,
+  );
+  const [entry] = entries(env);
+  assert.equal(JSON.stringify(entry).includes(TOKEN), false, "the token is kept as a fingerprint");
+  assert.deepEqual(dueHeld({ serverUrl: SERVER, token: TOKEN, now: now + 29_999, env }), []);
+  // Another server or token never gets it.
+  assert.deepEqual(dueHeld({ serverUrl: "https://other.example.com", token: TOKEN, now: now + 30_000, env }), []);
+  assert.deepEqual(dueHeld({ serverUrl: SERVER, token: "e30.other.sig", now: now + 30_000, env }), []);
+
+  const sent = [];
+  const answers = [pending(), OK];
+  const post = async (op, body, headers) => (sent.push([op, body, headers]), answers.shift());
+  const opts = { serverUrl: SERVER, token: TOKEN, env, mayGo: () => true };
+  assert.deepEqual(await resendHeld(post, { ...opts, now: now + 30_000 }), { sent: 0, held: 1, dropped: 0 });
+  const [again] = entries(env);
+  assert.equal(again.attempts, 1);
+  assert.ok(again.next_ms - Date.now() > 55_000 && again.next_ms - Date.now() <= 60_000);
+  // Not due again before its wait.
+  assert.deepEqual(await resendHeld(post, { ...opts, now: Date.now() }), { sent: 0, held: 0, dropped: 0 });
+  assert.deepEqual(await resendHeld(post, { ...opts, now: Date.now() + 61_000 }), { sent: 1, held: 0, dropped: 0 });
+  assert.deepEqual(sent, [
+    ["observe.record", OBSERVATION, undefined],
+    ["observe.record", OBSERVATION, undefined],
+  ]);
+  assert.deepEqual(heldFiles(env), [], "a write that landed is gone");
+});
+
+test("a resend that never reached the server keeps the write, and one that may have landed drops it", async () => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env, mayGo: () => true, now: Date.now() + 31_000 };
+  holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env });
+  const unreached = async () => ({ status: 0, body: null, code: "SESSION_PROTECTED" });
+  assert.deepEqual(await resendHeld(unreached, opts), { sent: 0, held: 1, dropped: 0 });
+  assert.equal(entries(env)[0].attempts, 0);
+  const reset = async () => ({ status: 0, body: null, code: "ECONNRESET" });
+  assert.deepEqual(await resendHeld(reset, { ...opts, now: Date.now() + 31_000 }), { sent: 0, held: 0, dropped: 1 });
+  assert.deepEqual(heldFiles(env), []);
+  holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env });
+  const refused = async () => ({ status: 422, body: { detail: { code: "VALIDATION_FAILED" } } });
+  assert.deepEqual(await resendHeld(refused, opts), { sent: 0, held: 0, dropped: 1 });
+});
+
+test("two flushers never send one held write twice, and one run sends at most RESEND_MAX", async () => {
+  const { env } = home();
+  for (let i = 0; i < RESEND_MAX + 2; i++) {
+    holdWrite(
+      "observe.record",
+      { ...OBSERVATION, content: `call ${i}` },
+      { serverUrl: SERVER, token: TOKEN, env, now: i },
+    );
+  }
+  const sent = [];
+  const post = async (_op, body) => {
+    sent.push(body.content);
+    await new Promise((r) => setTimeout(r, 20));
+    return OK;
+  };
+  const opts = { serverUrl: SERVER, token: TOKEN, env, mayGo: () => true, now: 60_000 };
+  const [a, b] = await Promise.all([resendHeld(post, opts), resendHeld(post, opts)]);
+  assert.equal(a.sent + b.sent, sent.length);
+  assert.equal(new Set(sent).size, sent.length, "each went once");
+  assert.ok(sent.length <= 2 * RESEND_MAX && sent.includes("call 0"));
+});
+
+test("a held write of a session now off the record, or held a week ago, is dropped unsent", async () => {
+  const { env } = home();
+  writeDurable(durablePath("sessions", "s-off", { env }), {
+    ...newRecord({ session_id: "s-off" }, 1, "claude-code"),
+    off: true,
+    ever_off: true,
+    spans: [[1, null]],
+  });
+  const now = Date.now();
+  assert.equal(heldMayGo({ session: "s-off", held_ms: now }, { now, env }), false);
+  assert.equal(heldMayGo({ session: "s-on", held_ms: now }, { now, env }), true);
+  assert.equal(heldMayGo({ session: "", held_ms: now - 8 * 24 * 3600 * 1000 }, { now, env }), false);
+  holdWrite("observe.record", OBSERVATION, { session: "s-off", serverUrl: SERVER, token: TOKEN, env, now });
+  let posts = 0;
+  const post = async () => (posts++, OK);
+  const counts = await resendHeld(post, { serverUrl: SERVER, token: TOKEN, env, now: now + 30_000 });
+  assert.deepEqual([counts, posts, heldFiles(env)], [{ sent: 0, held: 0, dropped: 1 }, 0, []]);
+});
+
+test("at most HELD_MAX writes are held, and the durable sweep removes a held write a week old", () => {
+  const { env } = home();
+  for (let i = 0; i < HELD_MAX; i++) {
+    assert.equal(holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env }), true);
+  }
+  assert.equal(holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env }), false);
+  const old = (Date.now() - 8 * 24 * 3600 * 1000) / 1000;
+  for (const name of heldFiles(env)) fs.utimesSync(path.join(heldDir(env), name), old, old);
+  sweepDurable({ env, limit: HELD_MAX });
+  assert.deepEqual(heldFiles(env), []);
+});
+
+/** A fake Loom that answers each op `answer(op)` and records what it got. */
+async function fakeLoom(answer) {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const op = String(req.url).replace("/v1/", "");
+      seen.push({ op, body: raw ? JSON.parse(raw) : {} });
+      const { status, body } = answer(op, seen);
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  return { srv, seen, url: `http://127.0.0.1:${srv.address().port}` };
+}
+
+const run = (script, args, env, stdin = "") =>
+  new Promise((resolve) => {
+    const child = spawn(process.execPath, [script, ...args], { env, stdio: ["pipe", "ignore", "ignore"] });
+    child.on("close", resolve);
+    child.stdin.end(stdin);
+  });
+
+const until = async (cond) => {
+  for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50));
+  return cond();
+};
+
+test("an observation the server holds is kept, and the next flusher sends it again unchanged", async (t) => {
+  const { dir, env: homeEnv } = home();
+  let holding = true;
+  const loom = await fakeLoom((op) => (op === "observe.record" && holding ? pending() : OK));
+  t.after(() => {
+    loom.srv.closeAllConnections();
+    loom.srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const env = hostEnv({
+    PATH: process.env.PATH,
+    HOME: dir,
+    TMPDIR: dir,
+    LOOM_BASE_URL: loom.url,
+    LOOM_API_KEY: TOKEN,
+    LOOM_MODE: "memory",
+  });
+  const call = { session_id: "s1", tool_name: "Bash", tool_input: { command: "make test" }, tool_response: "ok" };
+  await run(CAPTURE, ["PostToolUse"], env, JSON.stringify({ hook_event_name: "PostToolUse", cwd: dir, ...call }));
+  const observed = () => loom.seen.filter((s) => s.op === "observe.record");
+  assert.ok(await until(() => entries(homeEnv).length === 1), "the held observation is kept");
+  const [entry] = entries(homeEnv);
+  // What the transport adds to an automatic call is added again when it goes again.
+  const { include_per_item: _added, ...wire } = observed()[0].body;
+  assert.deepEqual([entry.op, entry.body, entry.session], ["observe.record", wire, "s1"]);
+
+  // Due now, and the server reads the record again: the flusher sends it as it was held.
+  writeDurable(path.join(heldDir(homeEnv), heldFiles(homeEnv)[0]), { ...entry, next_ms: 0 });
+  holding = false;
+  const job = path.join(dir, "loom-flush-1700000000000-1.json");
+  fs.writeFileSync(job, JSON.stringify({ held: true }), { mode: 0o600 });
+  await run(FLUSHER, [job], env);
+  assert.equal(observed().length, 2);
+  assert.deepEqual(observed()[1].body, observed()[0].body);
+  assert.deepEqual(heldFiles(homeEnv), []);
+});

@@ -132,6 +132,16 @@ async def _label_facts(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await namespace_labels.facts(ORG, [NS, "n2"])
 
 
+async def _kept_count(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The kept count's reads: the org's live label sets that hold a person's kept entry,
+    and the live rows of one shadow under some of them, to a cap."""
+    from server.auth import namespace_labels
+    from server.memory.store import kept_rows
+
+    await namespace_labels.kept_sets(ORG, "ana")
+    await kept_rows.count_live(ORG, f"{NS}~derived", {3, 4}, cap=10_000)
+
+
 async def _public_clients(ch: RecordingCH, _c: dict[str, Any]) -> None:
     """The public client reads: the bot of an org registered under a client ID URL, and
     whether any org registers the URL, which the authorization endpoint reads first."""
@@ -186,6 +196,7 @@ def cases() -> list[Case]:
         Case("postgres_mode_token_reads", "server.auth", _postgres_mode, {}),
         Case("bots_listing_use", "server.identity.store.bot_use", _bots_use, {}),
         Case("namespace_label_facts", "server.auth.namespace_labels", _label_facts, {}),
+        Case("kept_count_reads", "server.auth.namespace_labels", _kept_count, {}),
         Case("public_client_reads", "server.auth.machines", _public_clients, {}),
         Case("oauth_refresh_grant", "server.auth.oauth_store", _refresh_grant, {}),
         Case("scim_census_pages", "server.cli.cell_scim", _scim_census, {}),

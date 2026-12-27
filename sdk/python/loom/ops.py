@@ -9219,6 +9219,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "working_for": "",
     },
     "conversation.search": {"page": "", "audience": "audience"},
+    "context.pack": {"kept_count": "kept", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {
         "decision_maker": "",
@@ -9845,7 +9846,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "consolidations.list": {"reply_offset": ""},
     "context.fetch": {"audience": "audience"},
     "context.offload": {"audience": "audience"},
-    "context.pack": {"audience": "audience"},
     "conversation.get": {"reply_offset": "", "audience": "audience"},
     "conversation.list": {"reply_offset": "", "audience": "audience"},
     "conversation.list_saved_messages": {"reply_offset": "", "audience": "audience"},
@@ -18218,6 +18218,7 @@ class ContextPackInput(TypedDict, total=False):
     vocabulary_seen: NotRequired[list[str]]
     vocabulary_query: NotRequired[Optional[str]]
     vocabulary_manifest: NotRequired[bool]
+    kept_count: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -18280,6 +18281,7 @@ class ContextPackBody(TypedDict, total=False):
     vocabulary_seen: NotRequired[list[str]]
     vocabulary_query: NotRequired[Optional[str]]
     vocabulary_manifest: NotRequired[bool]
+    kept_count: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -18306,6 +18308,7 @@ class ContextPackOutput(TypedDict, total=False):
     partial_reason: NotRequired[str]
     scoped_ended: NotRequired[Optional["ScopedEnded"]]
     out_of_date: NotRequired[Optional["OutOfDateSlot"]]
+    kept: NotRequired[Optional["KeptCount"]]
     coverage: NotRequired[Optional["Coverage"]]
     vocabulary_manifest: NotRequired[Optional["VocabularyManifest"]]
     applied: NotRequired[list["Applied"]]
@@ -18467,6 +18470,14 @@ class OutOfDateGap(TypedDict, total=False):
     cause: Required[str]
     fix: Required[str]
     once: NotRequired[bool]
+
+
+class KeptCount(TypedDict, total=False):
+    "The live rows kept in the caller's person's own scope that the caller still reads,"
+
+    count: NotRequired[int]
+    capped: NotRequired[bool]
+    link: NotRequired[str]
 
 
 class VocabularyManifest(TypedDict, total=False):

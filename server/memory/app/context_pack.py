@@ -59,6 +59,7 @@ from server.memory.api.models_context import (
     ContextPackInput,
     ContextPackOutput,
     ContextUseGuidance,
+    KeptCount,
     OutOfDateSlot,
     ScopedEnded,
 )
@@ -72,6 +73,7 @@ from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app import private_notes
 from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
 from server.memory.app.instruction_hide import drop_stated
+from server.memory.app.kept_count import kept_count
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.scope_ended import scoped_ended
@@ -429,6 +431,9 @@ class _PackState:
     # The weekly count of the caller's ended session and branch memories
     # (`ContextPackOutput.scoped_ended`).
     scoped_ended: ScopedEnded | None = None
+    # The count of the caller's kept rows, when the request sent `kept_count`
+    # (`ContextPackOutput.kept`).
+    kept: KeptCount | None = None
     # The read behind the startup slot (`_start_out_of_date`), running beside the
     # sections; None when the pack asked for no slot.
     out_of_date: asyncio.Task[OutOfDateSlot | None] | None = None
@@ -3049,6 +3054,17 @@ async def _pack_scoped_ended(st: _PackState) -> None:
         st.scoped_ended = await scoped_ended(input.org, input.namespace, since)
 
 
+# The count of the caller's kept rows runs beside the sections too, under this name; it is
+# no section and renders nothing.
+_KEPT = "kept"
+
+
+async def _pack_kept(st: _PackState) -> None:
+    """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
+    fails is noted and leaves no count, as one the deadline cuts does."""
+    st.kept = await kept_count(st.input.org)
+
+
 # The sections a pack runs, in `_section_work`'s order: the order of its coverage legs. No
 # leg names `private_notes`: every caller's pack would say something of them.
 _PACK_SECTIONS: tuple[str, ...] = (
@@ -3112,6 +3128,8 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
+    if input.kept_count:
+        sections[_KEPT] = _optional_section(_KEPT, _as_listing(_pack_kept(st)))
     # A pack that runs no other section waits for the advisory ones like any section. A
     # section whose scope already failed (`st.failed`) returns at once and does not count.
     runs_others = any(
@@ -3124,7 +3142,9 @@ async def _gather_sections(
     if timed_out:
         # an unfinished count leaves no section out: the pack answers no count. Nor do the
         # private notes, whose read runs, and is cut, for a caller who has none too.
-        st.cut.extend(name for name in stopped if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+        st.cut.extend(
+            name for name in stopped if name not in (_SCOPED_ENDED, _KEPT, _PRIVATE_NOTES)
+        )
         # the decisions section is written from the memories section's hits
         if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
             st.cut.append("decisions")
@@ -3206,6 +3226,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         cut=list(prefix.cut),
         not_ready=list(prefix.not_ready),
         scoped_ended=prefix.scoped_ended,
+        kept=prefix.kept,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
         failed=dict(prefix.failed),
@@ -3460,6 +3481,7 @@ def _render_checked_pack(
             f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
         scoped_ended=st.scoped_ended,
+        kept=st.kept,
         out_of_date=st.out_of_date_slot,
         coverage=_pack_coverage(st, empty=section_count == 0),
         vocabulary_manifest=st.vocabulary.manifest if st.vocabulary is not None else None,

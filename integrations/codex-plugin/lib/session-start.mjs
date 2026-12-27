@@ -12,6 +12,10 @@
 // memory.evidence or memory.digests. The section is opt-in on the server; this
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
+//
+// The pack also counts the person's rows kept in their own scope because they
+// drew on items only some readers may open (`kept_count`), which one line
+// says to the person (keptLine): in the notice, never in the primer.
 
 import { createHash } from "node:crypto";
 import { WEEK_MS, durableStateDir, markWeekly, noticeLineOf, tokensOf, weeklyShownAt } from "./attention.mjs";
@@ -143,6 +147,8 @@ export function startPackBody(
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
     ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
     attention_slot: attentionSlot,
+    // The person's kept rows, counted (keptLine).
+    kept_count: true,
     ...(vocabularyMode(env) === "off" ? { include_vocabulary: false } : { vocabulary_manifest: true }),
   };
   if (wantsRuns(env)) {
@@ -384,6 +390,45 @@ export function sessionStartOutput(primer, notice = "") {
   const output = { systemMessage: hostText(notice) };
   if (context) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: context };
   return `${JSON.stringify(output)}\n`;
+}
+
+/** The line that counts the person's kept rows (`kept`, the pack's answer to
+ *  `kept_count`): rows kept in their own scope because they drew on items only
+ *  some readers may open, whoever wrote them, with the dashboard page that lists
+ *  them, a path on it joined to `serverUrl`; "10,000+" for a count that stopped
+ *  there (`capped`). It names no item and no row. "" for a count of 0 and for an
+ *  answer with no count: a failed pack, a count that failed, a server a release
+ *  behind (which names `kept_count` in `ignored_args`). */
+export function keptLine(kept, { serverUrl = "" } = {}) {
+  const count = kept?.count;
+  if (!Number.isSafeInteger(count) || count <= 0) return "";
+  const capped = kept.capped === true;
+  const n = `${count.toLocaleString("en-US")}${capped ? "+" : ""}`;
+  const [noun, verb] = count === 1 && !capped ? ["memory is", "it drew"] : ["memories are", "they drew"];
+  const link = keptLink(kept.link, serverUrl);
+  return `${n} ${noun} kept in your own scope because ${verb} on items only some readers may open${link ? `: ${link}` : ""}`;
+}
+
+/** `link` as an http(s) URL, a path joined to `serverUrl`; "" for anything else. */
+function keptLink(link, serverUrl) {
+  if (typeof link !== "string" || !link) return "";
+  try {
+    const url = link.startsWith("/") ? new URL(link, serverUrl) : new URL(link);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+/** sessionStartOutput with the kept line (keptLine) added: after the other notices
+ *  where the host shows the person one (`systemMessage`), else as the last line,
+ *  after the primer. The primer's text is the same with the line or without: the
+ *  host sends it in one cached block, which a count that changes would rewrite. */
+export function startOutputWithKept(primer, notice, kept, { systemMessage = false } = {}) {
+  if (!kept) return sessionStartOutput(primer, notice);
+  if (systemMessage) return sessionStartOutput(primer, [notice, kept].filter(Boolean).join("\n"));
+  const lead = primer && !primer.endsWith("\n") ? `${primer}\n` : primer;
+  return sessionStartOutput(`${lead}${kept}\n`, notice);
 }
 
 /** What the SessionStart hook prints for a session whose token no header

@@ -3232,6 +3232,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "conversation.search",
         &[("page", ""), ("audience", "audience")],
     ),
+    (
+        "context.pack",
+        &[("kept_count", "kept"), ("audience", "audience")],
+    ),
     ("cost.summary", &[("measures", ""), ("reply_offset", "")]),
     (
         "decision.precedents",
@@ -4280,7 +4284,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("consolidations.list", &[("reply_offset", "")]),
     ("context.fetch", &[("audience", "audience")]),
     ("context.offload", &[("audience", "audience")]),
-    ("context.pack", &[("audience", "audience")]),
     (
         "conversation.get",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -5846,6 +5849,17 @@ pub struct OutOfDateSlot {
     pub coverage: EventCoverage,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KeptCount {
+    #[serde(default = "default_kept_count_count")]
+    pub count: Integer,
+    #[serde(default = "default_kept_count_capped")]
+    pub capped: bool,
+    #[serde(default = "default_kept_count_link")]
+    pub link: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum LegCoverageState {
@@ -6305,6 +6319,8 @@ pub struct ContextPackOutput {
     pub scoped_ended: Option<ScopedEnded>,
     #[serde(default = "default_context_pack_output_out_of_date")]
     pub out_of_date: Option<OutOfDateSlot>,
+    #[serde(default = "default_context_pack_output_kept")]
+    pub kept: Option<KeptCount>,
     #[serde(default = "default_context_pack_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_context_pack_output_vocabulary_manifest")]
@@ -6638,6 +6654,12 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kept_count: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -6687,6 +6709,7 @@ impl ContextPackInput {
             vocabulary_seen: None,
             vocabulary_query: None,
             vocabulary_manifest: None,
+            kept_count: None,
             include_per_item: None,
         }
     }
@@ -6873,6 +6896,10 @@ impl ContextPackInput {
     }
     pub fn vocabulary_manifest(mut self, vocabulary_manifest: bool) -> Self {
         self.vocabulary_manifest = Some(vocabulary_manifest);
+        self
+    }
+    pub fn kept_count(mut self, kept_count: bool) -> Self {
+        self.kept_count = Some(kept_count);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -170757,6 +170784,18 @@ fn default_event_coverage_line() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_context_pack_output_out_of_date() -> Option<OutOfDateSlot> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_kept_count_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_kept_count_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_kept_count_link() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_context_pack_output_kept() -> Option<KeptCount> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_leg_coverage_reason() -> Option<String> {
