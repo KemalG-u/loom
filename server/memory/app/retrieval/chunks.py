@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 from server.core import pg, request_work
 from server.core.datetimes import to_naive_utc_second
+from server.core.label_scope import CHUNKS_TABLE, EMBEDDINGS_TABLE, MEMORY_TABLE
 from server.core.tag_sql import excluded_where, required_where
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, RECENT_USE_S, TtlCache
 from server.core.vectors.search_settings import vector_search_settings
@@ -24,7 +25,12 @@ from server.memory.domain.passage_trim import trim_chunk_excerpt
 from server.memory.domain.provenance import chunk_class
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import hard_tag_filter, names_key_sql, names_sql, read_bounds
+from server.memory.domain.search_sql import (
+    hard_tag_filter,
+    names_key_sql,
+    names_sql,
+    read_bounds,
+)
 from server.memory.domain.search_types import (
     SearchHit,
     SearchQuery,
@@ -122,34 +128,41 @@ def _chunk_graph_sql(agent_pred: str) -> str:
 
 
 class _ParentTerms(NamedTuple):
-    """The terms of a read of the chunks' parents in `loom.memory` (`_chunk_parent_state`)."""
+    """The terms of a read of the chunks' parents (`_chunk_parent_state`)."""
 
     names: list[str]  # the org and the namespace names, which a read of the chunks takes too
     identity: list[str]  # `names`, and the agent of a private, agent-bound read
-    state: list[str]  # what a parent the read serves holds
+    state: list[str]  # what a parent the read serves holds, over `loom.memory_embeddings`
+    head_state: list[str]  # the same over `loom.memory`
 
 
 def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     """Share the fact leg's status rules without depending on a vector projection. The
     identity names the namespace (`names_key_sql`); a row the read's label scope leaves
-    out is one the read would not serve, so the namespace condition is a state term."""
+    out is one the read would not serve, so the namespace condition is a state term,
+    rendered for each table a parent is read from: they tell the caller's own rows apart
+    in their own ways."""
     from server.memory.domain.temporal_sql import served_status_sql
 
-    names = ["org = {org:String}", names_key_sql(q, params, alias="")]
+    names = ["org = {org:String}", names_key_sql(q, params, alias="", table=MEMORY_TABLE)]
     identity = list(names)
     if q.scope == "private" and q.agent not in ("*", "-"):
         identity.append("agent = {agent:String}")
         params["agent"] = q.agent
-    state = [
+    served = [
         "tombstoned_at IS NULL",
         served_status_sql(
             include_duplicates=q.include_duplicates,
             include_superseded=q.include_superseded,
             include_proposed=q.include_proposed,
         ),
-        names_sql(q, params, alias=""),
     ]
-    return _ParentTerms(names, identity, state)
+    return _ParentTerms(
+        names,
+        identity,
+        [*served, names_sql(q, params, alias="", table=EMBEDDINGS_TABLE)],
+        [*served, names_sql(q, params, alias="", table=MEMORY_TABLE)],
+    )
 
 
 # The chunks a graph proposed to stage 1, as `_chunk_parent_pred` takes them.
@@ -255,7 +268,7 @@ def _unserved_parent_pred(terms: _ParentTerms, chunks: str) -> str:
         "if(session_id = '', '-', session_id), memory_key FROM loom.memory FINAL WHERE "
         + " AND ".join(known)
         + " AND NOT ("
-        + " AND ".join(terms.state)
+        + " AND ".join(terms.head_state)
         + "))"
     )
 
@@ -302,7 +315,7 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
                        AS parent_unattested_external
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
-              AND {names_sql(q, params, alias="")}
+              AND {names_sql(q, params, alias="", table=EMBEDDINGS_TABLE)}
               AND tombstoned_at IS NULL
               AND {keys}
             GROUP BY memory_key
@@ -317,7 +330,7 @@ def _neighbour_parent_keys(q: SearchQuery, params: dict[str, Any], windows: str)
                        SELECT parent_memory_key
                        FROM loom.memory_chunks
                        WHERE org = {{org:String}}
-                         AND {names_key_sql(q, params, alias="")}
+                         AND {names_key_sql(q, params, alias="", table=CHUNKS_TABLE)}
                          AND {windows})"""
 
 
@@ -819,7 +832,7 @@ def _chunk_identity_pred(q: SearchQuery, params: dict[str, Any]) -> str:
     the caller's session pick) holds here as on the fact leg; session_id
     leads the chunk table's sort key after the namespace, so it also prunes
     the scan."""
-    terms = [f"AND {names_sql(q, params, alias='c')}"]
+    terms = [f"AND {names_sql(q, params, alias='c', table=CHUNKS_TABLE)}"]
     if q.scope == "private" and q.agent not in ("*", "-"):
         terms.append("AND c.agent = {agent:String}")
         params["agent"] = q.agent
@@ -849,7 +862,7 @@ def _chunk_overlap_join(q: SearchQuery, chunk_params: dict[str, Any]) -> tuple[s
                            AS entity_overlap_count
                 FROM loom.memory_embeddings FINAL
                 WHERE org = {{org:String}}
-                  AND {names_sql(q, chunk_params, alias="")}
+                  AND {names_sql(q, chunk_params, alias="", table=EMBEDDINGS_TABLE)}
                   AND tombstoned_at IS NULL
             ) AS eo ON eo.memory_key = c.parent_memory_key
         """

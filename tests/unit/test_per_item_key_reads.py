@@ -7,9 +7,8 @@ serves none. A bulk key whose row is left out answers as missing. `memory.bulk_g
 out (`per_item_scope.counting_rows`), an edge page the same whether or not it read a link;
 `memory.get` and `memory.search` too, 0 when nothing is left out, whichever key or query
 was asked.
-An export's chunk statement, on a table that names no writer, binds a set that carries
-items only where the request serves rows of it, under `own` with its chunks kept to the
-caller's own rows."""
+An export's chunk statement binds a set that carries items only where the request serves
+rows of it, under `own` with its chunks kept to those cut from the caller's own rows."""
 
 from __future__ import annotations
 
@@ -39,6 +38,7 @@ ME, OTHER = "sa:x", "sa:w"
 # The caller reads set 7 of the shadow, and set 9, whose items its per-item check admits.
 SCOPE = LabelScope(
     targets=("team",),
+    org="acme",
     shadows={SHADOW: (7, 9)},
     per_item={SHADOW: frozenset({9})},
     own_actor=ME,
@@ -318,19 +318,16 @@ async def test_an_export_reads_a_per_item_sets_chunks_only_where_it_serves_its_r
 ) -> None:
     """Fails when the chunk statement binds set 9 under `none`, which serves no row of it:
     a page would read every chunk of the set only to leave each out. Fails too when under
-    `own` it binds none of set 9, as a render on the chunk table, which names no writer,
-    does, or binds it without keeping its chunks to those of the caller's own live rows;
-    or when an export does not answer the count its label scope took."""
+    `own` it binds none of set 9, or binds it without keeping its chunks to those of the
+    caller's own live rows; or when an export does not answer the count its label scope
+    took."""
     sql, params, _, counted = await _chunk_statement(bound, monkeypatch)
     assert _sets(params) == sets
-    assert ("own_sets" in params) is own
+    assert ("ls_l0_k" in params) is own
     if own:
         assert "FROM loom.memory FINAL" in sql
-        assert (params["own_shadow"], params["own_sets"], params["own_actor"]) == (
-            SHADOW,
-            [9],
-            ME,
-        )
+        bound_own = (params["ls_s0"], params["ls_l0_k"], params["ls_o"], params["ls_org"])
+        assert bound_own == (SHADOW, [9], ME, "acme")
     assert counted == left_out
 
 

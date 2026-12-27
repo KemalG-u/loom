@@ -142,7 +142,13 @@ def test_finish_pool_folds_before_the_chunk_cap_and_floor(monkeypatch: pytest.Mo
     monkeypatch.setattr(settings, "memory_search_chunk_min_share", 0.4)
     # shared scope folds the chunks by key: the order of fold and cap is the subject
     q = SimpleNamespace(
-        scope="shared", top_k=5, recency_intent=False, recency_pool_weight=0.0, chunk_max_share=None
+        scope="shared",
+        top_k=5,
+        recency_intent=False,
+        recency_pool_weight=0.0,
+        chunk_max_share=None,
+        namespace="n",
+        label=None,
     )
     pool = [_set_chunk(f"lesson_{i}", 0, 0.9 - i * 0.01) for i in range(4)]
     pool += [_hit(f"fact_{i}", 0.6 - i * 0.01) for i in range(6)]

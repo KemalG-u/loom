@@ -16,6 +16,7 @@ from server.core import label_scope, scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.core.ifc import copied_class
+from server.core.label_scope import MEMORY_TABLE
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
@@ -283,8 +284,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     }
     scope = scope_and(request_scope(), params)
     label = await label_scope.scope(input.org, [input.namespace])
-    label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
-    names = label_scope.key_sql(label, params, table="loom.memory")
+    label_where = label_scope.namespaces_sql(label, params, table=MEMORY_TABLE)
+    names = label_scope.key_sql(label, params, table=MEMORY_TABLE)
     pinned_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
@@ -385,7 +386,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     }
     scope = scope_and(request_scope(), params)
     label_where = await label_scope.where(
-        params, org=input.org, targets=[input.namespace], table="loom.memory"
+        params, org=input.org, targets=[input.namespace], table=MEMORY_TABLE
     )
     # The ORDER BY reads the score as last folded, from this writer's rows of the fold's
     # table (by `ns`: it holds no label column); the rows served are raised to their usage

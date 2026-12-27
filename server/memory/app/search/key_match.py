@@ -14,6 +14,7 @@ from typing import Any
 from server.core import label_scope, tenant_slots
 from server.core.background import create_deferred_task
 from server.core.hashing import hash_text
+from server.core.label_scope import EMBEDDINGS_TABLE
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.retrieval.search import speaker_from_tags
@@ -374,7 +375,7 @@ async def _key_match_rows(
             "min_strength": float(_settings_km.memory_search_key_match_min_strength),
         }
         where = _key_match_where(leg, params, label, entity_names_for(ctx, ns))
-        names = label_scope.key_sql(label, params, alias="")
+        names = label_scope.key_sql(label, params, alias="", table=EMBEDDINGS_TABLE)
         # Key parts are stemmed in ClickHouse with the same Snowball the
         # query side used, so "worktree_path" meets "worktree path". Each
         # stem is weighted by its inverse frequency across the namespace's
@@ -393,7 +394,10 @@ async def _key_match_rows(
             params["limit"] = len(keys)
             params.pop("qv", None)  # no vector column is read: the vector literal stays home
             sql = label_scope.fill(
-                key_match_component_sql(" AND ".join(where), names), label, params
+                key_match_component_sql(" AND ".join(where), names),
+                label,
+                params,
+                table=EMBEDDINGS_TABLE,
             )
             scan = contextlib.nullcontext()
         else:
@@ -401,7 +405,7 @@ async def _key_match_rows(
             # same key); the wide statement runs only when some key can qualify. A failed
             # pre-check falls through to the full arm.
             probe_params: dict[str, Any] = {"org": input.org, "stems": stems}
-            probe_names = label_scope.key_sql(label, probe_params, alias="")
+            probe_names = label_scope.key_sql(label, probe_params, alias="", table=EMBEDDINGS_TABLE)
             try:
                 probe = await _ch.query_all(
                     key_match_precheck_sql(probe_names), params=probe_params

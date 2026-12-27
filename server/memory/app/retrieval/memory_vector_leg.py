@@ -104,6 +104,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
 from server.core.ch_errors import error_code as ch_error_code
 from server.core.error_summary import error_summary
+from server.core.label_scope import CHUNKS_TABLE, EMBEDDINGS_TABLE
 from server.core.logging_config import log_value
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
@@ -333,7 +334,7 @@ def _request_reason(q: SearchQuery) -> str:
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
     # The graph holds the namespace's own rows: a readable shadow's are in no partition.
-    if label_scope.read_names(label_of(q)) != [q.namespace]:
+    if label_scope.read_names(label_of(q), table=EMBEDDINGS_TABLE) != [q.namespace]:
         return vi.SKIP_FILTERED
     return ""
 
@@ -341,7 +342,7 @@ def _request_reason(q: SearchQuery) -> str:
 def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
     """The terms of `where` that a count weighs: the request's filters, and apart from
     them the namespace term when it leaves rows of the namespace out."""
-    names = names_sql(q, {})
+    names = names_sql(q, {}, table=EMBEDDINGS_TABLE)
     held = _HELD | _CLOCK | {names}
     removals = names if label_of(q).narrows and names in where else None
     return Narrowing([w for w in where if w not in held], removals)
@@ -842,7 +843,7 @@ async def _kept_shares(
             q.org,
             scope=q.scope,
             model=q.embedding_model,
-            names=names_key_sql(q, bound),
+            names=names_key_sql(q, bound, table=EMBEDDINGS_TABLE),
             terms=terms,
             params=bound,
             ch=ch,
@@ -998,7 +999,7 @@ def _scans_chunks(q: SearchQuery) -> bool:
     private notes and the parents the read does not serve leave few chunks out: stage 1
     applies them, and a page they leave short falls to the scan."""
     labels = label_of(q)
-    if label_scope.read_names(labels) != [q.namespace] or labels.narrows:
+    if label_scope.read_names(labels, table=CHUNKS_TABLE) != [q.namespace] or labels.narrows:
         return True
     hard = hard_tag_filter(q)
     return bool(

@@ -31,7 +31,7 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.ch_params import chunks, chunks_multi, rendered_width
-from server.core.label_scope import LabelScope
+from server.core.label_scope import EMBEDDINGS_TABLE, LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.patch_parts import fact_codes_first
@@ -229,7 +229,8 @@ def vector_leg(
     )
     where, params = _build_where(query)
     identity = {"e.org = {org:String}", "e.scope = {scope:String}"}
-    prewhere = " AND ".join([names_key_sql(query, params), *(w for w in where if w in identity)])
+    names = names_key_sql(query, params, table=EMBEDDINGS_TABLE)
+    prewhere = " AND ".join([names, *(w for w in where if w in identity)])
     rest = " AND ".join(w for w in where if w not in identity)
     params["leg_limit"] = int(limit)
     sql = f"""

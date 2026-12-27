@@ -290,24 +290,48 @@ section and the memory stack of `context.pack`. The check of a row's per-item en
 serving no copy, and a collection limit leaves out more of those rows ([collection
 limits](#collection-limits)). The resolved `rows` bound every label scope render of the
 request (`per_item_scope.rows_served`): under `admitted` a read serves each row the check
-admits, under `own` only those the caller wrote, on a table that names its writer, and
-under `none` none. So a bulk read that does not ask serves the caller's own rows, and an
-earlier release's client, whose keyed read resolves to every item and its own rows, is
-served no row another writer labelled with an item. Under `own`, a read whose statement
-names no writer column serves none of the caller's own labelled rows. The reads of
-`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`, `memory.for_file`, the
-pinned and recent sections of the memory stack, and the two key reads an evidence export
-and `memory.backlinks` judge links and chunks by name it; the ranked legs of
-`memory.search` read embeddings and chunks, which name no writer, so a search an earlier
-release's client makes, or one sent with `own`, ranks none of them. The profile reads its
-sections under a scope bound for its statement that serves every row the check admits
-with no collection limit, and a snapshot reads its memories under one that admits every
-item too; each then serves them as the call's `rows` and limits say and counts the rest.
-An evidence export under `own` reads, of a set that carries items, only the chunks whose
-agent, user, parent key and set match a live row of it the caller wrote, and keeps each
-chunk by the row it was cut from, judged by those key reads, which leave out another
-writer's chunk that matches on those four
-([labels](labels.md#reading-labelled-rows)).
+admits, under `own` only those the caller wrote, and under `none` none. A row of
+`loom.memory` is the caller's when its writer column names the caller. Its search copy
+and the chunks cut from it name no writer: such a row is the caller's when its live head
+in `loom.memory`, in the row's label set, is (`label_scope.OWN_HEAD_COLUMNS`). So a bulk
+read that does not ask serves the caller's own rows, and an earlier release's client,
+whose keyed read resolves to every item and its own rows, is served no row another writer
+labelled with an item. Under `own`, a read of any other table that names no writer serves
+none of the caller's own labelled rows. The reads of `memory.get`, `memory.bulk_get`,
+`memory.list`, `memory.keys`, `memory.for_file`, the pinned and recent sections of the
+memory stack, and the two key reads an evidence export and `memory.backlinks` judge links
+and chunks by name the writer. The ranked legs of `memory.search` (the fact leg, the
+anchor pool, key match, the digest descent and the chunk leg) and the reads beside them
+(the facts a found fact replaced, a chunk's parents, the found rows' tags, entities and
+usage) take each row by its writer or its head, so a search an earlier release's client
+makes, or one sent with `own`, ranks the caller's own labelled rows and no other
+writer's. A chunk names its parent key and not the session of the row it was cut from,
+so the head term matches it on its agent, user, parent key and set: another writer's
+chunk of a key the caller wrote in another session matches, and so does a chunk an
+earlier value of the caller's row left. A search keeps a chunk of such a set by the row
+it was cut from: under private scope when the current value of a row it serves cuts it,
+and under shared scope, which reads no row for it, never (`pool.without_own_row_set_chunks`).
+A later page served from parked hits tests a fact on its head, which names its writer, so
+it serves the caller's own rows its first page ranked; a chunk, a record or an
+observation there names no writer, and none of its own is served. The head term reads
+the shadow's rows of those sets, every writer's, under `FINAL`, in each statement that
+carries it: `loom.memory`'s key holds the shadow but not the writer. It runs on a read
+under `own` whose scope holds a set that carries items in the shadow, and on a read under
+any rows but `none` whose scope holds a set there that a collection limit refuses
+(`LabelScope.own_only`). Its cost grows with the shadow's rows, and such a search reads
+the shadow, so it skips the vector index graph, which holds the namespace's own rows
+alone ([the fact leg's head test](clickhouse.md#the-fact-legs-head-test)). Under the
+Postgres memory authority, the heads each hit is checked against are judged by their
+writer the same way. The profile reads its sections under a scope bound for its
+statement that serves every row the check admits with no collection limit, and a
+snapshot reads its memories under one that admits every item too; each then serves them
+as the call's `rows` and limits say and counts the rest. An evidence export under `own`
+reads, of a set that carries items, only the chunks whose agent, user, parent key and set
+match a live row of it the caller wrote, and keeps each chunk by the row it was cut from,
+judged by those key reads, which leave out a chunk whose writer's key holds another
+writer's row in any session ([labels](labels.md#reading-labelled-rows)). They read no
+value, so a chunk an earlier value of the caller's row left, cut by another writer before
+the caller revised that row, is still exported.
 
 A request under `none` or `own` rows that counts what it leaves out, the keyed read of an
 earlier release's client among them, checks the items of every label set its scopes read,
@@ -592,9 +616,10 @@ the memory stack (`memory.stack`, and `context.pack`'s stack). The reads among t
 serve rows select each row's label columns, so the run's record holds the set of each row
 they serve
 ([recording the labelled rows a run read](labels.md#recording-the-labelled-rows-a-run-read)),
-and a write drawn from them carries those rows' items. A search leg reads embeddings or
-chunks, which name no writer, so it serves no such row, the caller's own neither. The
-profile render and `namespace.snapshot` load their label scope with no limit, read every
+and a write drawn from them carries those rows' items. A search leg and an evidence
+export's chunk page read such a set too, on the search copies and chunks whose live head
+the caller wrote ([which reads serve per-item content](#which-reads-serve-per-item-content)).
+The profile render and `namespace.snapshot` load their label scope with no limit, read every
 writer's rows of such a set and leave out another writer's themselves, by the sets whose
 items the limit refuses (`profile._refused_sets`, `snapshot_rows.read_namespace`).
 

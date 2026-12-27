@@ -61,7 +61,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import hash_text, served_row_value
-from server.core.label_scope import LabelScope, kept_entry
+from server.core.label_scope import MEMORY_TABLE, LabelScope, kept_entry
 from server.core.naming import key_names, named, shadow_of, target_of
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.per_item_scope import OwnKept
@@ -3302,7 +3302,7 @@ async def head_by_key(
         args.append(sid)
         where += f" AND session_id = ${len(args)}"
     where += " AND " + label_scope.pg_namespaces(
-        label, label_scope.binder(args), table="loom.memory"
+        label, label_scope.binder(args), table=MEMORY_TABLE
     )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
@@ -3338,7 +3338,7 @@ async def live_heads_of_key(
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
         admitted = await label_scope.where_pg(
-            args, org=org, targets=[ns], own_actor=own_actor, table="loom.memory"
+            args, org=org, targets=[ns], own_actor=own_actor, table=MEMORY_TABLE
         )
         order += f", ({admitted}) IS TRUE DESC"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired=True)
@@ -3387,7 +3387,7 @@ async def heads_for_identity(
             continue
         args.append(value)
         where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns], table="loom.memory")
+    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns], table=MEMORY_TABLE)
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     if exclude_high_sensitivity:
         where += " AND row->>'sensitivity' IS DISTINCT FROM 'high'"
@@ -3470,7 +3470,7 @@ async def served_key_heads(
         return {}
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
     where = "c.org = $1 AND " + label_scope.pg_namespaces(
-        label, label_scope.binder(args), table="loom.memory"
+        label, label_scope.binder(args), table=MEMORY_TABLE
     )
     where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (
@@ -3758,7 +3758,7 @@ async def head_by_id(
         return None
     args: list[Any] = [mid, org]
     where = "memory_id = $1 AND org = $2 AND " + await label_scope.where_pg(
-        args, org=org, targets=[namespace], own_actor=own_actor, table="loom.memory"
+        args, org=org, targets=[namespace], own_actor=own_actor, table=MEMORY_TABLE
     )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
@@ -3886,7 +3886,9 @@ async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> l
         return []
     args: list[Any] = _key_arrays(keys)
     targets = {target_of(ns) for _, ns, *_ in keys}
-    in_label = await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=targets, alias="c", table=MEMORY_TABLE
+    )
     found = await pg.fetch(
         "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
         "coalesce(c.row->>'superseded_by', '') AS superseded_by, "
@@ -4588,7 +4590,7 @@ async def live_heads(
             replace(label, targets=storable),
             label_scope.binder(args),
             own_actor=own_actor,
-            table="loom.memory",
+            table=MEMORY_TABLE,
         )
     rows = await pg.fetch(
         sql + " AND memory_id = ANY($2::uuid[]) ORDER BY namespace, memory_id", *args
@@ -4633,7 +4635,9 @@ async def chunk_heads(
     if servable:
         live = _live_sql(include_tombstoned=False, include_expired=False) + _SERVABLE
         targets = {target_of(i[0]) for i in ids}
-        live += " AND " + await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+        live += " AND " + await label_scope.where_pg(
+            args, org=org, targets=targets, alias="c", table=MEMORY_TABLE
+        )
     else:
         live = _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
@@ -4732,7 +4736,9 @@ async def parent_heads(
     if (not exact and not memory_keys) or pg.unstorable([org, namespace]):
         return out
     args: list[Any] = [*_key_arrays(exact), org, memory_keys]
-    in_label = await label_scope.where_pg(args, org=org, targets=[namespace], alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=[namespace], alias="c", table=MEMORY_TABLE
+    )
     rows = await pg.fetch(_PARENT_HEADS.replace("/*label*/", in_label), *args)
     for r in rows:
         if r["kind"] == "key":
@@ -4767,7 +4773,9 @@ async def usage_rows(
     if not namespaces or not memory_keys or pg.unstorable([org, user_id, session_id]):
         return []
     args: list[Any] = [org, memory_keys]
-    in_label = await label_scope.where_pg(args, org=org, targets=namespaces, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=namespaces, alias="c", table=MEMORY_TABLE
+    )
     where = (
         f"c.org = $1 AND {in_label} AND c.memory_key = ANY($2::text[])"
         " AND c.row->>'tombstoned_at' IS NULL"
@@ -4822,7 +4830,9 @@ async def live_versions(
         [i[7] for i in ids],
     ]
     targets = {target_of(i[0]) for i in ids}
-    in_label = await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=targets, alias="c", table=MEMORY_TABLE
+    )
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
         "h.version, h.content_sha256, head.memory_id, head.version AS head_version, "
@@ -4906,7 +4916,9 @@ async def duplicate_status(
         return []
     args: list[Any] = _key_arrays(keys)
     targets = {target_of(ns) for _, ns, *_ in keys}
-    in_label = await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=targets, alias="c", table=MEMORY_TABLE
+    )
     found = await pg.fetch(
         "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
         "coalesce(c.row->>'status', 'active') AS row_status, "

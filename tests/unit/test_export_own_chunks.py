@@ -33,6 +33,7 @@ _AT = datetime(2026, 10, 1, 10)
 # The caller reads set 7 of the shadow, and set 9, whose items its per-item check admits.
 SCOPE = LabelScope(
     targets=("team",),
+    org="acme",
     shadows={SHADOW: (7, 9)},
     per_item={SHADOW: frozenset({9})},
     own_actor=ME,

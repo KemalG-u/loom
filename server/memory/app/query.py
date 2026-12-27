@@ -20,6 +20,7 @@ from server.auth.context import current_auth
 from server.core import audit_label, label_scope, per_item_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import MEMORY_TABLE
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
 from server.core.read_envelope import Coverage, continues
@@ -886,7 +887,7 @@ async def _list_by_score(
         "org = {org:String}",
         # The caller's own per-item rows, under own or of a set a collection limit refuses,
         # are listed, as by recency.
-        label_scope.namespaces_sql(label, params, table="loom.memory"),
+        label_scope.namespaces_sql(label, params, table=MEMORY_TABLE),
         "tombstoned_at IS NULL",
         "status != 'rejected'",
         *statement,

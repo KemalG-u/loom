@@ -17,6 +17,7 @@ from operator import attrgetter
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.label_scope import MEMORY_TABLE
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.retrieval.label import labelled
@@ -83,7 +84,7 @@ async def bring_replaced(ctx: SearchContext) -> list[_MemorySearchHit]:
     async def read(ns: str) -> list[_MemorySearchHit]:
         q = await labelled(_search_query_for(ctx, ns))
         where, params = _build_where(q)
-        names = names_key_sql(q, params, alias="")
+        names = names_key_sql(q, params, alias="", table=MEMORY_TABLE)
         params |= {"qv": params.pop("q"), "page": found[ns], "top_k": input.top_k}
         rows = await get_client().query_all(replaced_facts_sql(" AND ".join(where), names), params)
         return [_replaced_hit(ns, row) for row in rows]

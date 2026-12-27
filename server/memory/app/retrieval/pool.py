@@ -15,6 +15,7 @@ from server.core import label_scope, pg
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
+from server.core.label_scope import EMBEDDINGS_TABLE, MEMORY_TABLE, LabelScope
 from server.core.repo_base import query_all_sliced
 from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
@@ -224,6 +225,20 @@ def fold_shared_set_chunks(hits: list[SearchHit]) -> list[SearchHit]:
     return _fold(hits, lambda h: _SHARED_SET_CHUNK_ROW, lambda who, key: (key,), shared=True)
 
 
+def without_own_row_set_chunks(hits: list[SearchHit], label: LabelScope) -> list[SearchHit]:
+    """`hits` but the set chunks of a set `label` reads on the caller's own rows alone
+    (`label_scope.read_on_own_rows`), for a fold that reads no row (`fold_shared_set_chunks`):
+    the term lets such a chunk in by the caller's head at its agent, user, key and set,
+    which another writer's row of the key in another session shares, as does a chunk an
+    earlier value of that head left, and only a row whose value cuts it tells them apart."""
+
+    def own_rows_only(h: SearchHit) -> bool:
+        set_id = h.label[0] if h.label is not None else 0
+        return set_id in label_scope.read_on_own_rows(label, h.row_namespace)
+
+    return [h for h in hits if not (_is_set_chunk(h) and own_rows_only(h))]
+
+
 def _fold(
     hits: list[SearchHit],
     named: Callable[[SearchHit], SetChunkRow | None],
@@ -370,7 +385,7 @@ async def read_set_rows(ch: _CHClient, q: SearchQuery, keys: Iterable[WriterKey]
     params["set_rows"] = taken
     params["per_key"] = int(settings.memory_search_set_chunk_rows)
     # the names prune; the namespace condition in `where` decides each key's newest row
-    names = names_key_sql(q, params)
+    names = names_key_sql(q, params, table=EMBEDDINGS_TABLE)
     served = await ch.query_all(
         f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
@@ -471,14 +486,14 @@ async def _row_values(
         return {
             row_key_of(q.namespace, h): (str(h["value"]), str(h["memory_type"]))
             for h in heads.values()
-            if label_scope.admits(h, label)
+            if label_scope.admits(h, label, table=MEMORY_TABLE)
         }
     params: dict[str, Any] = {"org": q.org, "rows": keys}
     sql = f"""
         SELECT agent, user_id, session_id, memory_key, memory_type, value
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {names_sql(q, params, alias="")}
+          AND {names_sql(q, params, alias="", table=MEMORY_TABLE)}
           AND (agent, user_id, session_id, memory_key)
               IN {{rows:Array(Tuple(String, String, String, String))}}
           AND tombstoned_at IS NULL
@@ -496,15 +511,17 @@ async def _finish_pool(
     """The fused pool's last steps, once per namespace. Its memory.set chunks fold onto
     their rows, under private scope onto the rows `_set_chunk_rows` names: from `set_rows`,
     the read the chunk leg started (`SetRowsAhead`), and from a read after the legs of the
-    keys it did not take. Then the newest rows in a tag-scoped recency read join the pool
-    (`_recency_backfill`), the recency pool re-rank runs when the query carries a recency
-    cue and the namespace (or request) set a weight — the SQL term 0.25/(1+age_years) tips
-    ties between days, not months — and then the chunk share cap and floor and the window
-    cut. No LLM rerank here: it runs once, in the handler, on the cross-namespace pool."""
+    keys it did not take; under shared scope by key, but for those of a set read on the
+    caller's own rows alone (`without_own_row_set_chunks`). Then the newest rows in a
+    tag-scoped recency read join the pool (`_recency_backfill`), the recency pool re-rank
+    runs when the query carries a recency cue and the namespace (or request) set a weight
+    — the SQL term 0.25/(1+age_years) tips ties between days, not months — and then the
+    chunk share cap and floor and the window cut. No LLM rerank here: it runs once, in the
+    handler, on the cross-namespace pool."""
     if q.scope == "private":
         hits = fold_set_chunks(hits, await _set_chunk_rows(ch, q, hits, set_rows))
     else:
-        hits = fold_shared_set_chunks(hits)
+        hits = fold_shared_set_chunks(without_own_row_set_chunks(hits, label_of(q)))
     hits = await _recency_backfill(ch, q, hits)
     if q.recency_intent and float(q.recency_pool_weight) > 0.0:
         hits = rerank_by_recency_pool(hits, weight=float(q.recency_pool_weight))

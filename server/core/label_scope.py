@@ -241,10 +241,36 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
+# The memory table, its rows' search copies and the chunks cut from its rows, as a read
+# names the table it reads (`table`), which `OWN_ACTOR_COLUMNS` and `OWN_HEAD_COLUMNS` key
+# the caller's own rows by.
+MEMORY_TABLE: Final = "loom.memory"
+EMBEDDINGS_TABLE: Final = "loom.memory_embeddings"
+CHUNKS_TABLE: Final = "loom.memory_chunks"
 # The tables whose rows carry their writer, by the column that names it. A write that
 # revises or deletes a row (never a read) passes its writer as `own_actor`, so the writer
 # of a shadow row it can no longer read may still revise or delete it.
-OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType({"loom.memory": "actor"})
+OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType({MEMORY_TABLE: "actor"})
+# The tables whose rows copy a `loom.memory` row (its search document) or are cut from one
+# (its chunks) and name no writer: the columns that match a row to its head there, `{a}`
+# standing for the row's alias, then the head's. A read's own-row term on one keeps a row
+# whose live head, in the row's label set, the reader's writer wrote (`_shadow_term`). A
+# chunk names its parent key and not the session of its row, and '' and '-' are both no
+# user, so the term keeps another writer's chunk of a head the reader wrote in another
+# session, or one an earlier value of the reader's head left: a read that serves chunks
+# keeps each by the row whose value cuts it (`read_on_own_rows`).
+OWN_HEAD_COLUMNS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
+    {
+        EMBEDDINGS_TABLE: (
+            "{a}agent, {a}user_id, {a}session_id, {a}memory_key, {a}label_set_id",
+            "agent, user_id, session_id, memory_key, label_set_id",
+        ),
+        CHUNKS_TABLE: (
+            "{a}agent, if({a}user_id = '', '-', {a}user_id), {a}parent_memory_key, {a}label_set_id",
+            "agent, if(user_id = '', '-', user_id), memory_key, label_set_id",
+        ),
+    }
+)
 # What starts a person entry of a label, as against a namespace entry.
 PERSON_ENTRY_PREFIX: Final = "user:"
 # What ends a kept person entry, `user:<P>#kept`: a write kept for its person, which reads
@@ -978,15 +1004,17 @@ class LabelScope:
     `own_only` maps a shadow to its sets whose items' lists admit the request but a
     collection limit of its clamp refuses (`ItemsChecked.clamped`): they are read on the
     rows `own_actor` wrote, by a statement over a table that names its writer
-    (`OWN_ACTOR_COLUMNS`), and are no part of `shadows`, so a reader of the readable sets
-    alone never serves them. `loaded` maps each shadow the loader read to the id of every
-    set it loaded, and `kept` to those whose entries hold a kept entry, readable by the
-    request or not: a keyed write never removes a version of one of them in passing
-    (`server.memory.domain.labels.pair_of`), and a set a shadow's `loaded` lacks is read by
-    its id before a pair is split. `org` and `admit` (what the request holds) let the term
-    of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in
-    SQL over `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a
-    term binds the ids the scope holds, and a capped shadow serves only those.
+    (`OWN_ACTOR_COLUMNS`) or copies rows that do (`OWN_HEAD_COLUMNS`), and are no part of
+    `shadows`, so a reader of the readable sets alone never serves them. `loaded` maps
+    each shadow the loader read to the id of every set it loaded, and `kept` to those
+    whose entries hold a kept entry, readable by the request or not: a keyed write never
+    removes a version of one of them in passing (`server.memory.domain.labels.pair_of`),
+    and a set a shadow's `loaded` lacks is read by its id before a pair is split. `org` and
+    `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
+    ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
+    `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
+    and a capped shadow serves only those. `org` also binds the read of the heads an
+    own-row term over a copy of `loom.memory`'s rows takes (`OWN_HEAD_COLUMNS`).
     `shadows_unread` says the label sets, or the grant of a namespace one names, could not
     be read, so `shadows` may lack a set the request reads: a read serves fewer rows, while
     a caller that keeps the readable sets past the request (an erasure's plan) refuses
@@ -1187,28 +1215,40 @@ def sql_admitted(scope: LabelScope) -> dict[str, frozenset[str]]:
 class _Render(NamedTuple):
     """How one render treats rows of a target's shadow: the per-item mode it applies, the
     writer column of the table ('' when it names none or no writer is known), the writer
-    its own-row terms bind, and whether a write's own-writer clause lets in every shadow
-    row that writer wrote."""
+    its own-row terms bind, whether a write's own-writer clause lets in every shadow row
+    that writer wrote, and for a table that copies `loom.memory`'s rows the columns that
+    match a row to its head there (`OWN_HEAD_COLUMNS`, None for any other table or with no
+    writer known)."""
 
     mode: Rows
     writer: str
     actor: str
     write: bool
+    heads: tuple[str, str] | None
+
+    @property
+    def own_rows(self) -> bool:
+        """Whether the render tells the reader's own rows: by the table's writer column, or
+        by the heads its rows copy."""
+        return bool(self.writer or self.heads)
 
 
 def _render(scope: LabelScope, per_item: Rows, own_actor: str, table: str) -> _Render:
-    """The mode a render applies (`_mode`); `own` without a writer column renders as
-    `none`. An own-row term binds `own_actor`, or for a read that passes none the request's
-    writer the scope holds beside its per-item sets (`LabelScope.own_actor`). An `own` read
-    binds it to its own per-item rows alone: the clause that lets a write that revises or
-    deletes rows reach every shadow row of its writer is a write's, under the other modes,
-    and only a writer passed as `own_actor` takes it."""
+    """The mode a render applies (`_mode`); `own` on a table that neither names its writer
+    nor copies rows that do renders as `none`. An own-row term binds `own_actor`, or for a
+    read that passes none the request's writer the scope holds beside its per-item sets
+    (`LabelScope.own_actor`). An `own` read binds it to its own per-item rows alone: the
+    clause that lets a write that revises or deletes rows reach every shadow row of its
+    writer is a write's, under the other modes, and only a writer passed as `own_actor` on
+    a table that names its writer takes it."""
     actor = own_actor or scope.own_actor
     writer = OWN_ACTOR_COLUMNS.get(table, "") if actor else ""
+    heads = OWN_HEAD_COLUMNS.get(table) if actor else None
     mode = _mode(per_item)
-    if mode == Rows.OWN and not writer:
+    if mode == Rows.OWN and not (writer or heads):
         mode = Rows.NONE
-    return _Render(mode, writer, actor, bool(own_actor and writer) and per_item != Rows.OWN)
+    write = bool(own_actor and writer) and per_item != Rows.OWN
+    return _Render(mode, writer, actor, write, heads)
 
 
 class _Shadow(NamedTuple):
@@ -1221,24 +1261,42 @@ class _Shadow(NamedTuple):
 
 
 def _readable_shadows(
-    scope: LabelScope, targets: Iterable[str], mode: Rows, writer: str = ""
+    scope: LabelScope, targets: Iterable[str], mode: Rows, own_rows: bool = False
 ) -> list[_Shadow]:
     """Each shadow of `targets` holding a label set the request may read under `mode`,
     with those sets, and each capped one a statement can judge in SQL (`_shadow_term`).
-    With the `writer` column of a render that names one, the sets read on the reader's own
-    rows alone (`LabelScope.own_only`) join `own` under any mode but `none`."""
+    A render that tells the reader's own rows (`_Render.own_rows`) reads some sets on
+    those rows alone (`_own_sets`)."""
     out = []
     for target in targets:
         shadow = naming.shadow_of(target)
         ids = scope.shadows.get(shadow, ())
         items = scope.per_item.get(shadow, frozenset()) if mode != Rows.ADMITTED else frozenset()
         plain = [i for i in ids if i not in items]
-        own = set(items) if mode == Rows.OWN else set()
-        if writer and mode != Rows.NONE:
-            own |= scope.own_only.get(shadow, frozenset())
+        own = _own_sets(scope, shadow, mode) if own_rows else frozenset()
         if plain or own or (shadow in scope.capped and scope.admit is not None):
             out.append(_Shadow(shadow, plain, sorted(own)))
     return out
+
+
+def _own_sets(scope: LabelScope, shadow: str, mode: Rows) -> frozenset[int]:
+    """The sets of `shadow` a render under `mode` reads on the reader's own rows alone: those
+    that carry items under `own`, and under any mode but `none` those a collection limit
+    refuses (`LabelScope.own_only`)."""
+    own = scope.per_item.get(shadow, frozenset()) if mode == Rows.OWN else frozenset()
+    if mode != Rows.NONE:
+        own |= scope.own_only.get(shadow, frozenset())
+    return own
+
+
+def read_on_own_rows(
+    scope: LabelScope, shadow: str, per_item: Rows = Rows.ADMITTED
+) -> frozenset[int]:
+    """The sets of `shadow` a read under `per_item` of a table that tells the reader's own
+    rows (`OWN_ACTOR_COLUMNS`, `OWN_HEAD_COLUMNS`) reads on those rows alone. The chunk
+    term matches a chunk to its head on four columns, so a read keeps a chunk of one of
+    these only by a row of the reader's whose value cuts it."""
+    return _own_sets(scope, shadow, _mode(per_item))
 
 
 def namespaces_sql(
@@ -1265,8 +1323,10 @@ def namespaces_sql(
     none is readable, `reads_shadows`). A write that revises or deletes rows of `table`
     passes its writer as `own_actor`: each target's shadow rows that writer wrote are let
     in too (`OWN_ACTOR_COLUMNS`). `per_item` says which rows whose label carries items are
-    let in (`per_item_scope.Rows`). On such a table, a row of a set the scope reads on the
-    reader's own rows alone (`LabelScope.own_only`) is let in when the request wrote it."""
+    let in (`per_item_scope.Rows`). On such a table, or one that copies its rows
+    (`OWN_HEAD_COLUMNS`), a row of a set the scope reads on the reader's own rows alone
+    (`LabelScope.own_only`) is let in when the request wrote it, as is one of a set that
+    carries items under `own` (`_shadow_term`)."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
     if scope.targets is None:
@@ -1292,13 +1352,9 @@ def namespaces_sql(
                 else:
                     params[f"{prefix}_g{i}"] = members
                     names.append(f"{col} IN {{{prefix}_g{i}:Array(String)}}")
-            for shadow in _readable_shadows(scope, members, render.mode, render.writer):
+            for shadow in _readable_shadows(scope, members, render.mode, render.own_rows):
                 term = (f"{prefix}_s{slot}", f"{prefix}_l{slot}")
-                own = ""
-                if shadow.own:
-                    params[f"{prefix}_o"] = render.actor
-                    own = f"{a}{render.writer} = {{{prefix}_o:String}}"
-                names.append(_shadow_term(scope, params, col, a, term, shadow, own=own))
+                names.append(_shadow_term(scope, params, col, a, term, shadow, render, prefix))
                 slot += 1
             if not names:
                 continue
@@ -1360,19 +1416,28 @@ def _shadow_term(
     a: str,
     names: tuple[str, str],
     shadow: _Shadow,
-    *,
-    own: str = "",
+    render: _Render,
+    prefix: str,
 ) -> str:
     """One shadow's rows whose label set the request may read, its name and ids bound under
     `names`: the ids as one array, or past `SHADOW_IDS_BOUND_MAX` ids and for a capped
     shadow the shadow's sets that carry no items read in a subquery that keeps those every
     entry of which the request holds (`admit`), which also admits the sets the loader could
     not read, and its checked per-item sets bound beside it, since no statement can run an
-    item's check. With `own` (the reader's writer term), the shadow's own-only per-item
-    sets are read on the rows that writer wrote. The statement needs no decision settings
-    for the subquery: the query condition cache only skips granules it found without a
-    match, so an entry made before the sets changed can hide a row of a set admitted since,
-    never serve one of a set the request may not read."""
+    item's check.
+
+    The sets read on the reader's own rows (`_Shadow.own`) keep the rows `render`'s writer
+    wrote, its writer bound under `prefix`: on a table that names its writer, by that
+    column; on one that copies `loom.memory`'s rows (`OWN_HEAD_COLUMNS`), the rows whose
+    live head there, in the row's label set, that writer wrote. That costs a read of every
+    row of the shadow, every writer's, under `FINAL`, each time the statement runs: the
+    shadow is a prefix of `loom.memory`'s key, the writer is not, and `FINAL`'s exact mode
+    reads back every part's rows of a key range the label-set index keeps.
+
+    The statement needs no decision settings for either subquery: the query condition
+    cache only skips granules it found without a match, so an entry made before the sets
+    changed, or before a head moved to another writer, which only a new version in a new
+    part does, can hide a row admitted since, never serve one the request may not read."""
     shadow_name, ids_name = names
     params[shadow_name] = shadow.name
     ids = shadow.ids
@@ -1395,9 +1460,22 @@ def _shadow_term(
         if items := [i for i in ids if i in checked]:
             params[f"{ids_name}_i"] = items
             terms.append(f"{a}label_set_id IN {{{ids_name}_i:Array(UInt64)}}")
-    if own:
-        params[f"{ids_name}_k"] = shadow.own
-        terms.append(f"({a}label_set_id IN {{{ids_name}_k:Array(UInt64)}} AND {own})")
+    if shadow.own:
+        own_sets, actor = f"{ids_name}_k", f"{prefix}_o"
+        params[own_sets], params[actor] = shadow.own, render.actor
+        if render.writer:
+            own = f"{a}{render.writer} = {{{actor}:String}}"
+        else:
+            assert render.heads is not None  # `_Render.own_rows`: a writer column or the heads
+            copy, head = render.heads
+            params[f"{prefix}_org"] = scope.org
+            own = (
+                f"({copy.format(a=a)}) IN (SELECT {head} FROM loom.memory FINAL"
+                f" WHERE org = {{{prefix}_org:String}} AND namespace = {{{shadow_name}:String}}"
+                f" AND actor = {{{actor}:String}} AND label_set_id IN {{{own_sets}:Array(UInt64)}}"
+                " AND tombstoned_at IS NULL)"
+            )
+        terms.append(f"({a}label_set_id IN {{{own_sets}:Array(UInt64)}} AND {own})")
     sets = terms[0] if len(terms) == 1 else f"({' OR '.join(terms)})"
     return f"({col} = {{{shadow_name}:String}} AND {sets})"
 
@@ -1462,7 +1540,7 @@ def _key_names(scope: LabelScope, own_actor: str, table: str, per_item: Rows) ->
     targets = scope.targets or ()
     if render.write:
         return [*targets, *map(naming.shadow_of, targets)]
-    shadows = _readable_shadows(scope, targets, render.mode, render.writer)
+    shadows = _readable_shadows(scope, targets, render.mode, render.own_rows)
     return [*targets, *(shadow.name for shadow in shadows)]
 
 
@@ -1485,13 +1563,13 @@ def _key_width(target: str) -> tuple[int]:
     return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
 
 
-def read_names(scope: LabelScope, per_item: Rows = Rows.ADMITTED) -> list[str]:
-    """The namespaces a read under a scope of named targets reads rows of: the targets
-    and their readable shadows under `per_item`. What a statement beside the rows binds
-    (their retirements), which carries no label column and so only narrows what the rows'
-    condition already admits."""
+def read_names(scope: LabelScope, per_item: Rows = Rows.ADMITTED, *, table: str = "") -> list[str]:
+    """The namespaces a read of `table` under a scope of named targets reads rows of: the
+    targets and their readable shadows under `per_item` (`reads_shadows`). What a statement
+    beside the rows binds (their retirements), which carries no label column and so only
+    narrows what the rows' condition already admits."""
     targets = scope.targets or ()
-    return [*targets, *reads_shadows(scope, targets, per_item)]
+    return [*targets, *reads_shadows(scope, targets, per_item, table=table)]
 
 
 def reads_shadows(
@@ -1499,10 +1577,10 @@ def reads_shadows(
 ) -> list[str]:
     """The shadows of `targets` the request may read a row of under `per_item`, never
     wider than the block's ceiling or the rows the request serves (`_mode`); on a `table`
-    that names its writer, those whose sets it reads on the reader's own rows alone too
-    (`LabelScope.own_only`)."""
+    that names its writer or copies rows that do, those it reads on the reader's own rows
+    alone too: the sets that carry items under `own`, and those of `LabelScope.own_only`."""
     render = _render(scope, per_item, "", table)
-    shadows = _readable_shadows(scope, targets, render.mode, render.writer)
+    shadows = _readable_shadows(scope, targets, render.mode, render.own_rows)
     return [shadow.name for shadow in shadows]
 
 
@@ -1586,6 +1664,9 @@ def pg_namespaces(
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
     writer = render.writer
+    if render.mode == Rows.OWN and not writer:
+        # Postgres holds no copy of a row (`OWN_HEAD_COLUMNS`): no own-row term to render.
+        render = render._replace(mode=Rows.NONE)
     if row:
         removed = f"({a}{row}->'reach_removed')"
         count, elements = f"jsonb_array_length({removed})", f"jsonb_array_elements_text({removed})"
@@ -1618,7 +1699,7 @@ def pg_namespaces(
         alternatives = []
         for entries, members in _groups(scope).items():
             names = [f"{col} = ANY({bind(members)}::text[])"]
-            for shadow in _readable_shadows(scope, members, render.mode, writer):
+            for shadow in _readable_shadows(scope, members, render.mode, bool(writer)):
                 if shadow.ids:
                     names.append(f"({col} = {bind(shadow.name)}::text AND {in_sets(shadow.ids)})")
                 if shadow.own:
@@ -1685,7 +1766,9 @@ def admits(
     carries no items; a row that carries no entries there (a dependent row) needs its set
     held. With `own_actor` and `table`, a target's shadow row that writer wrote is kept
     too, and `per_item` keeps the rows whose label carries items, as `namespaces_sql`
-    keeps them, a row of a set read on the reader's own rows alone included."""
+    keeps them, a row of a set read on the reader's own rows alone included. A fetched row
+    of a table that copies `loom.memory`'s rows names no writer (`OWN_HEAD_COLUMNS`), so
+    none of it is the reader's own."""
     get = _getter(row)
     namespace = str(get("namespace", "") or "")
     target = naming.target_of(namespace)

@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from server.core import label_scope, pg
+from server.core.label_scope import EMBEDDINGS_TABLE
 from server.core.repo_base import _CHClient, _default_client
 
 # --- The cosine-ordered fact read reaches the vector through a keyed re-read ---
@@ -207,7 +208,9 @@ async def with_parent_classes(
     elif keys:
         ch = ch or _default_client()
         params: dict[str, Any] = {"org": org, "keys": keys}
-        names = await label_scope.where(params, org=org, targets=[namespace])
+        names = await label_scope.where(
+            params, org=org, targets=[namespace], table=EMBEDDINGS_TABLE
+        )
         found = await ch.query_all(
             f"""
             SELECT memory_key, groupUniqArray(source_class) AS parent_classes,

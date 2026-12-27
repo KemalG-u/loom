@@ -158,6 +158,11 @@ _SPELLINGS = (
     "the entity spellings a search's filter adds: a spelling only a row the request may not "
     "read holds matches no row the search serves"
 )
+_OWN_HEADS = (
+    "the label condition's own-row term on a copy of `loom.memory`'s rows: it reads the live "
+    "heads the reader wrote of the sets the condition reads on the reader's own rows, only "
+    "to keep a copy row whose head is one of them, and serves none"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -943,7 +948,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
-    "server.memory.store.reads:own_chunks_sql": _BUILDER,
+    "server.core.label_scope:_shadow_term": _OWN_HEADS,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "

@@ -31,7 +31,7 @@ SCOPE = LabelScope(
     own_actor=WRITER,
     org="o",
 )
-TABLE = "loom.memory"
+TABLE = label_scope.MEMORY_TABLE
 ROWS = [
     {"namespace": "n", "label_set_id": 0, "actor": "sa:w"},
     {"namespace": SHADOW, "label_set_id": 7, "actor": "sa:w"},
@@ -87,6 +87,10 @@ def _reads_shadows(per_item: Rows | None) -> Any:
     return label_scope.reads_shadows(SCOPE, ["n"], table=TABLE, **_mode(per_item))
 
 
+def _read_on_own_rows(per_item: Rows | None) -> Any:
+    return label_scope.read_on_own_rows(SCOPE, SHADOW, **_mode(per_item))
+
+
 async def _where(per_item: Rows | None) -> Any:
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org="o", targets=["n"], table=TABLE, **_mode(per_item))
@@ -120,6 +124,7 @@ RENDERS: dict[str, Callable[[Rows | None], Any]] = {
     "pg_key": _pg(label_scope.pg_key),
     "read_names": _read_names,
     "reads_shadows": _reads_shadows,
+    "read_on_own_rows": _read_on_own_rows,
     "where": _where,
     "where_pg": _where_pg,
     "terms": _terms,

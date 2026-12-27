@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from server.core.label_scope import EMBEDDINGS_TABLE
 from server.core.vectors import codes_state, patch_parts
 from server.core.vectors.patch_parts import fact_codes_first
 from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
@@ -230,7 +231,7 @@ async def _fact_leg_sql(
     # identity columns (`head_test_sql`); row-state tests stay in the WHERE.
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
-    prewhere_clauses.insert(1, names_key_sql(q, params))
+    prewhere_clauses.insert(1, names_key_sql(q, params, table=EMBEDDINGS_TABLE))
     if keyed:
         # Identity columns too, so the keys narrow the read and its head set to their rows.
         prewhere_clauses.append(f"(e.agent, e.user_id, e.session_id, e.memory_key) IN {_FACT_KEYS}")

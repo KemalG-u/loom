@@ -10,6 +10,7 @@ from typing import Any, cast
 from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
+from server.core.label_scope import EMBEDDINGS_TABLE
 from server.llm import endpoint_posture
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.context import SearchContext, reached_namespaces
@@ -42,7 +43,7 @@ async def _apply_mention_boost(ctx: SearchContext) -> None:
         params: dict[str, Any] = {"org": ctx.input.org, "keys": missing}
         try:
             names = await label_scope.where(
-                params, org=ctx.input.org, targets=reached_namespaces(ctx)
+                params, org=ctx.input.org, targets=reached_namespaces(ctx), table=EMBEDDINGS_TABLE
             )
             _rows = await get_client().query_all(
                 f"""

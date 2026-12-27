@@ -13,13 +13,13 @@ import logging
 from collections.abc import Container, Hashable, Mapping, Sequence
 from dataclasses import replace
 from html import escape
-from typing import Any, Final
+from typing import Any
 
 from server.auth.fail_closed import note_answered_unverified
 from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.error_summary import error_summary
 from server.core.errors import caller_text
-from server.core.label_scope import LabelScope
+from server.core.label_scope import MEMORY_TABLE, LabelScope
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.knowledge.app import item_check
@@ -43,10 +43,6 @@ from server.observability.store.event_reads import MASKED_EVENTS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-
-# The table the render reads, which names each row's writer (`label_scope.OWN_ACTOR_COLUMNS`),
-# so a label set read on the reader's own rows alone is read on the caller's.
-_MEMORY: Final = "loom.memory"
 
 
 def _canonical_json_str(s: str) -> str:
@@ -406,7 +402,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
                    memory_id, namespace, actor, label_set_id, reach_removed
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND {label_scope.namespaces_sql(label, params, table=_MEMORY)}
+              AND {label_scope.namespaces_sql(label, params, table=MEMORY_TABLE)}
               {agent_clause}
               {user_clause}
               -- FINAL collapses only the keys holding a profile version, found without
@@ -417,7 +413,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
                   SELECT agent, user_id, session_id, memory_key
                   FROM loom.memory
                   WHERE org = {{org:String}}
-                    AND {label_scope.key_sql(label, params, table=_MEMORY)}
+                    AND {label_scope.key_sql(label, params, table=MEMORY_TABLE)}
                     {agent_clause}
                     {user_clause}
                     AND memory_type = 'profile'

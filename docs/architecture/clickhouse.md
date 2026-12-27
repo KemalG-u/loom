@@ -1051,6 +1051,25 @@ on 63 parts and 173 against 225 ms on the 23,520-key namespace, with the same ro
 `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
 parts of their own.
 
+The label condition in the `WHERE` holds one more set where the scope reads a shadow's
+sets on the reader's own rows alone: under `own` those that carry items, and under any
+rows but `none` those a collection limit refuses (`LabelScope.own_only`). The set is the
+identities of the shadow's live heads in `loom.memory` that the reader wrote in those
+sets, read under `FINAL` (`label_scope.OWN_HEAD_COLUMNS`), so it reads the shadow's rows
+of those sets, every writer's, in each statement that holds it. The codes plan stays as
+it is. On 1,024-dim vectors, a namespace of 66,000 rows and a shadow of 6,600, the
+codes-first read took a median of 139 ms without the set and 155 ms with it, the set
+alone 9 ms, and read 4% more rows. A whole search grows with the shadow: over a namespace
+of 100,000 rows whose shadow holds 1,000,000, 900,000 of them in a set that carries items
+and 100,000 of those the reader's, a private-scope search under `own` took a median of
+2.39 s against 2.01 s when every writer's rows of the set are read and 1.93 s when none
+are, and its statements 4.8 s against 3.0 and 2.9 s, reading 5.8 million more rows. Four
+of its statements hold the set: the fact leg (2.25 against 1.87 s), the chunk leg's two
+stages (1.02 against 0.52 s, and 0.86 against 0.22 s, whose candidate and window reads
+each hold it) and the read of the rows behind its set chunks (0.39 against 0.20 s). A
+search that reads a shadow takes no graph of the vector index, which holds the
+namespace's own rows alone.
+
 ### Vector classes
 
 Every vector column belongs to a vector class, and a vector search method is chosen per

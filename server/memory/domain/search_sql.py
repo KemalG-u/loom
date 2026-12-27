@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import bm25, label_scope
-from server.core.label_scope import LabelScope
+from server.core.label_scope import EMBEDDINGS_TABLE, LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
 from server.memory.domain.decision_filters import DecisionFilter, people_origin_sql
@@ -158,20 +158,23 @@ def label_of(q: SearchQuery) -> LabelScope:
     return label_scope.every_row(q.namespace)
 
 
-def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
-    """`q`'s namespace condition over a table of memory rows (`alias.` on each column; ""
-    for none), its values bound in `params` (`label_scope.namespaces_sql`). It decides which
-    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, or the
-    WHERE beside the fact leg's head test; never a PREWHERE, which the head set also takes."""
-    return label_scope.namespaces_sql(label_of(q), params, alias=alias)
+def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e", *, table: str) -> str:
+    """`q`'s namespace condition over `table`, a table of memory rows (`alias.` on each
+    column; "" for none), its values bound in `params` (`label_scope.namespaces_sql`): on
+    the memory table, its copies and its chunks (`label_scope.MEMORY_TABLE`,
+    `EMBEDDINGS_TABLE`, `CHUNKS_TABLE`), the caller's own rows that `own` reads are told
+    apart there. It decides which rows a read serves, so it goes where versions are
+    resolved: a FINAL read's WHERE, or the WHERE beside the fact leg's head test; never a
+    PREWHERE, which the head set also takes."""
+    return label_scope.namespaces_sql(label_of(q), params, alias=alias, table=table)
 
 
-def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
-    """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
-    row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
-    own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
-    key match's pre-check) or an idf count."""
-    return label_scope.key_sql(label_of(q), params, alias=alias)
+def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e", *, table: str) -> str:
+    """`q`'s namespace names alone over `table` (`label_scope.key_sql`), the same for every
+    version of a row: the pruning term of a PREWHERE, and the term of a read that serves no
+    row of its own, which leaves the rows to `names_sql`: a key set (the parent keys a date
+    join reads, key match's pre-check) or an idf count."""
+    return label_scope.key_sql(label_of(q), params, alias=alias, table=table)
 
 
 def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
@@ -268,7 +271,11 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     vector = (_MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
-    identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
+    identity = [
+        "e.org = {org:String}",
+        names_sql(q, params, table=EMBEDDINGS_TABLE),
+        "e.scope = {scope:String}",
+    ]
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))
     if q.as_of_set is not None:

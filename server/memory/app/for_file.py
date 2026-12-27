@@ -19,6 +19,7 @@ from server.core import label_scope, pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
+from server.core.label_scope import MEMORY_TABLE
 from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
 from server.core.request_work import note_document_section
@@ -1270,7 +1271,7 @@ async def _rows_for(
         **fact_scope.in_line_params(line),
     }
     names, keys = await label_scope.terms(
-        params, org=input.org, targets=[namespace], table="loom.memory"
+        params, org=input.org, targets=[namespace], table=MEMORY_TABLE
     )
     ch = get_client()
     found, read = await asyncio.gather(
@@ -1604,7 +1605,7 @@ async def _read_own(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names, keys = await label_scope.terms(params, org=input.org, targets=mine, table="loom.memory")
+    names, keys = await label_scope.terms(params, org=input.org, targets=mine, table=MEMORY_TABLE)
     private = record_kinds.private_where("", params)
     names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     ch = get_client()
@@ -1750,7 +1751,7 @@ async def _read_taken_up(
         **fact_scope.in_line_params(line),
     }
     names, keys = await label_scope.terms(
-        params, org=input.org, targets=namespaces, table="loom.memory"
+        params, org=input.org, targets=namespaces, table=MEMORY_TABLE
     )
     private = record_kinds.private_where(private_tag, params)
     names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))

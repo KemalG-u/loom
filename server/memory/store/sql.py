@@ -11,7 +11,7 @@ import unicodedata
 from typing import Any
 
 from server.core import label_scope
-from server.core.label_scope import LabelScope, kept_entry
+from server.core.label_scope import MEMORY_TABLE, LabelScope, kept_entry
 from server.core.naming import shadow_of, target_of
 from server.core.per_item_scope import OwnKept
 
@@ -155,7 +155,7 @@ def own_kept_read(own_kept: OwnKept | None, label: LabelScope, namespace: str) -
     statement and what it costs: the term reads every row the agent holds in the shadow, of
     every user, since it matches a row by its label rather than by a sort key column."""
     target = target_of(namespace)
-    if own_kept is None or not label_scope.reads_shadows(label, [target], table="loom.memory"):
+    if own_kept is None or not label_scope.reads_shadows(label, [target], table=MEMORY_TABLE):
         return None
     shadow = shadow_of(target)
     entry = kept_entry(own_kept.person)

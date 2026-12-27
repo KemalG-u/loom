@@ -757,12 +757,11 @@ row of those keys in the namespace and its shadow under the plain filter, a dele
 included, one per label set and, in the shadow, per writer, and judge a key, or a writer's
 key, by its live rows, else by its newest deleted one (`label_scope.judged_rows`), each
 tested with `admits` on the memory table under the rows the request serves: `own` admits a
-row the caller wrote. The chunk statement takes the request's label condition. The chunk
-table names no writer, and `own` rendered there reads none of the caller's chunks of a set
-that carries items, so under `own` the statement reads every set the caller's per-item
-check admits, and of a set that carries items only the chunks cut from a live row of the
-set the caller wrote (`reads.own_chunks_sql`): no other writer's chunk is read only to be
-left out. Under `none` it reads no chunk of such a set. An export counts the documents of
+row the caller wrote. The chunk statement takes the request's label condition, which
+under `own` reads, of a set that carries items, only the chunks whose agent, user, parent
+key and set match a live row of the set the caller wrote (`label_scope.OWN_HEAD_COLUMNS`),
+and the writer-key read leaves out those of a key another writer holds a row of. Under
+`none` it reads no chunk of such a set. An export counts the documents of
 the rows its label scopes leave out in its `include_per_item` entry
 ([access lists](access-lists.md#which-reads-serve-per-item-content)), and takes the scope
 before it reads a page, so the entry is the same whether or not a link or a chunk matched.

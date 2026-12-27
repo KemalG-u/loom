@@ -320,7 +320,7 @@ async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="alice" if c["user_id"] else None,
     )
     where, params = _build_where(q)
-    names = names_key_sql(q, params, alias="")
+    names = names_key_sql(q, params, alias="", table=label_scope.MEMORY_TABLE)
     params |= {"qv": params.pop("q"), "page": [RowKey(NS, AGENT, "-", "-", "engine")]}
     await ch.query_all(replaced_facts_sql(" AND ".join(where), names), params)
 

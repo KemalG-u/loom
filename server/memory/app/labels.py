@@ -98,6 +98,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import (
+    MEMORY_TABLE,
     PERSON_ENTRY_PREFIX,
     ItemRef,
     LabelScope,
@@ -2396,9 +2397,7 @@ async def split_key(
     side. The version served, a writer's own too, is noted for the request's audit rows
     that name it (`audit_label.note`)."""
     current = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-    pair = await pair_versions(
-        identity.org, rows, current, own_actor=own_actor, table="loom.memory"
-    )
+    pair = await pair_versions(identity.org, rows, current, own_actor=own_actor, table=MEMORY_TABLE)
     if pair.served is not None:
         audit_label.note(pair.served)
     return pair
@@ -2425,7 +2424,7 @@ async def key_pairs(
     for key, row in held.items():
         rows.setdefault(key[5], []).append(row)
     current = await label_scope.scope(identity.org, [target])
-    return await _split_all(identity.org, rows, current, table="loom.memory")
+    return await _split_all(identity.org, rows, current, table=MEMORY_TABLE)
 
 
 async def record_pair(

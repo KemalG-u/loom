@@ -15,6 +15,7 @@ from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
+from server.core.label_scope import MEMORY_TABLE
 from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
@@ -116,7 +117,7 @@ async def _usage_rows(
 ) -> list[dict[str, Any]]:
     """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
     params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
-    names = await label_scope.where(params, org=org, targets=nss)
+    names = await label_scope.where(params, org=org, targets=nss, table=MEMORY_TABLE)
     return await ch.query_all(_usage_rows_sql(scope_params, names), params)
 
 

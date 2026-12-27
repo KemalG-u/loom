@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import label_scope
-from server.core.label_scope import LabelScope
+from server.core.label_scope import EMBEDDINGS_TABLE, LabelScope
 from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
@@ -100,7 +100,7 @@ def _anchor_pool_where(
     or a cosine against another model's vectors."""
     parts = [
         "e.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="e"),
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS_TABLE),
         "e.embedding_model = {model:String}",
         "e.tombstoned_at IS NULL",
         "e.embedding_dim > 0",
@@ -238,7 +238,7 @@ def named_key_sql(q: SearchQuery, key: str, per_key: int) -> tuple[str, dict[str
     so PREWHERE can select it before FINAL. Apply the fact leg's filters
     to the current row."""
     where, params = _build_where(q)
-    names = names_key_sql(q, params, alias="")
+    names = names_key_sql(q, params, alias="", table=EMBEDDINGS_TABLE)
     params.update(named_key=key, per_key=per_key, qv=params.pop("q"))
     sql = f"""
         SELECT {_HIT_COLUMNS}, e.entities AS entities, 1.0 AS strength
@@ -454,7 +454,7 @@ def _key_match_where(
     origin and the entity names `etype` (`_anchor_pool_where`)."""
     where = [
         "e.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="e"),
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS_TABLE),
         "e.embedding_model = {model:String}",
         "e.embedding_dim > 0",
         "e.tombstoned_at IS NULL",
@@ -490,7 +490,7 @@ def _digest_descent_where(
     adds."""
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table=EMBEDDINGS_TABLE),
         "session_id = {sid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",

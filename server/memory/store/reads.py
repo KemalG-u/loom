@@ -18,7 +18,7 @@ from server.core.ch import decision_reads, query_step_tag, sequential_reads_acti
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
-from server.core.label_scope import LabelScope
+from server.core.label_scope import MEMORY_TABLE, LabelScope
 from server.core.naming import (
     ANONYMOUS_IDS,
     SHADOW_SUFFIX,
@@ -337,7 +337,7 @@ async def _get_by_key(
         identity_clause = f"AND agent = {{agent:String}}{user} AND session_id = {{sid:String}}"
         # A key may hold a head under the namespace and one under a shadow it reads: one
         # is picked as the wildcard read picks it, and as the Postgres authority does.
-        shadowed = label_scope.reads_shadows(label, [identity.namespace], table="loom.memory")
+        shadowed = label_scope.reads_shadows(label, [identity.namespace], table=MEMORY_TABLE)
         order_clause = f"ORDER BY {first}{WILDCARD_KEY_ORDER}" if shadowed else ""
     identity_clause += scope_and(scope, params)
     # The sort key goes in PREWHERE, applied per
@@ -355,10 +355,10 @@ async def _get_by_key(
         ch,
         f"""{_MEMORY_FINAL_PROJECTION}
         PREWHERE org = {{org:String}}
-          AND {label_scope.key_sql(label, params, table="loom.memory")}
+          AND {label_scope.key_sql(label, params, table=MEMORY_TABLE)}
           AND memory_key = {{key:String}}
           {identity_clause}
-        WHERE {label_scope.namespaces_sql(label, params, table="loom.memory")}{users}{tomb_clause}
+        WHERE {label_scope.namespaces_sql(label, params, table=MEMORY_TABLE)}{users}{tomb_clause}
         {order_clause}
         LIMIT 1
         """,
@@ -425,7 +425,7 @@ async def live_heads_of_key(
         axes = [axis for axis in axes[1:] if named(axis[2], wildcard=True)]
         label = await label_scope.scope(identity.org, [target])
         admitted = label_scope.namespaces_sql(
-            label, params, own_actor=own_actor, table="loom.memory"
+            label, params, own_actor=own_actor, table=MEMORY_TABLE
         )
         order = f"(tombstoned_at IS NULL) DESC, {admitted} DESC, {WILDCARD_KEY_ORDER}"
     else:
@@ -634,7 +634,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     names = (
         ""
         if label.targets is None
-        else " AND " + label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
+        else " AND " + label_scope.key_sql(label, params, own_actor=own_actor, table=MEMORY_TABLE)
     )
     columns = ""
     if label.reads_labels or own_actor:
@@ -726,7 +726,7 @@ async def live_heads(
     if label.targets is None:
         return await _org_wide(org, heads, label, strong=strong, ch=ch, own_actor=own_actor)
     return [
-        h for h in heads if label_scope.admits(h, label, own_actor=own_actor, table="loom.memory")
+        h for h in heads if label_scope.admits(h, label, own_actor=own_actor, table=MEMORY_TABLE)
     ]
 
 
@@ -880,7 +880,7 @@ async def _row_by_id(
     params: dict[str, Any] = {"mid": mid, "org": org}
     label = await label_scope.scope(org, [namespace])
     # the namespace names alone
-    names = label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
+    names = label_scope.key_sql(label, params, own_actor=own_actor, table=MEMORY_TABLE)
     org_pred = f"AND org = {{org:String}} AND {names}" + scope_and(scope, params)
     # Discover the row's created_at and memory_key without FINAL, then read by them.
     # loom.memory is sorted by (org, namespace, agent, user_id, session_id, memory_key);
@@ -916,7 +916,7 @@ async def _row_by_id(
         *scope_where(scope, params),
     ]
     where = [
-        label_scope.namespaces_sql(label, params, own_actor=own_actor, table="loom.memory"),
+        label_scope.namespaces_sql(label, params, own_actor=own_actor, table=MEMORY_TABLE),
         "created_at = {ca:DateTime}",
         "memory_id = {mid:UUID}",
     ]
@@ -2154,7 +2154,7 @@ async def get_many_by_keys(
         pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
         fetch_params: dict[str, Any] = {"org": identity.org, "pairs": pairs}
         return await ch.query_all(
-            label_scope.fill(fetch_sql, label, fetch_params, table="loom.memory"),
+            label_scope.fill(fetch_sql, label, fetch_params, table=MEMORY_TABLE),
             params=fetch_params,
         )
 
@@ -2293,7 +2293,7 @@ def _keys_locate(
     pick_clause = (
         f"ORDER BY memory_key ASC, {first}{WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
-        or label_scope.reads_shadows(label, [identity.namespace], table="loom.memory")
+        or label_scope.reads_shadows(label, [identity.namespace], table=MEMORY_TABLE)
         else ""
     )
     session_clause += scope_and(scope, params)
@@ -2311,7 +2311,7 @@ def _keys_locate(
         SELECT {columns}
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {label_scope.namespaces_sql(label, params, table="loom.memory")}
+          AND {label_scope.namespaces_sql(label, params, table=MEMORY_TABLE)}
           AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
           {agent_clause}
@@ -2570,42 +2570,6 @@ async def withheld_writer_keys(
     return {w for w, j in judged.items() if not all(j.admitted)}
 
 
-# Every chunk but those of the shadow's label sets `own_sets` whose agent, user, parent key
-# and set match no live row of that set `own_actor` wrote; '' and '-' are both no user. A
-# chunk names no writer, and not the session of its row: another writer's chunk that
-# matches on those four passes, and `withheld_writer_keys` leaves it out. Like the label
-# condition beside it, it needs no decision settings: a stale condition cache entry hides a
-# chunk, never serves one.
-_OWN_CHUNKS_SQL = """(
-    NOT (namespace = {own_shadow:String} AND label_set_id IN {own_sets:Array(UInt64)})
-    OR (agent, if(user_id = '', '-', user_id), parent_memory_key, label_set_id) IN (
-        SELECT agent, if(user_id = '', '-', user_id), memory_key, label_set_id
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {own_shadow:String}
-          AND actor = {own_actor:String} AND label_set_id IN {own_sets:Array(UInt64)}
-          AND tombstoned_at IS NULL
-    )
-)"""
-
-
-def own_chunks_sql(
-    params: dict[str, Any], *, shadow: str, sets: Collection[int], actor: str
-) -> str:
-    """A term of a statement over `loom.memory_chunks` that keeps, of the chunks of
-    `shadow`'s label sets `sets`, those whose agent, user, parent key and set match a live
-    row of that set `actor` wrote, and every other chunk: what an evidence export under
-    `own` reads of the sets that carry items, beside a label condition that reads every row
-    of them. Binds its values in `params`, beside the statement's `org`.
-
-    Its cost is a read of the shadow's rows, every writer's, under `FINAL`, each time the
-    statement runs: the shadow is a prefix of `loom.memory`'s key, and neither the writer
-    nor the label set is in it. The label-set index prunes only a key range that holds no
-    row of the sets in any part, since `FINAL`'s exact mode reads back every part's rows of
-    a range it keeps."""
-    params.update(own_shadow=shadow, own_sets=sorted(sets), own_actor=actor)
-    return _OWN_CHUNKS_SQL
-
-
 def _key(row: dict[str, Any]) -> str:
     return str(row["memory_key"])
 
@@ -2655,7 +2619,7 @@ async def _judged[K](
         out[k] = _Judged(
             judged[0]["deleted_at"] is None,
             judged,
-            [label_scope.admits(r, label, table="loom.memory") for r in judged],
+            [label_scope.admits(r, label, table=MEMORY_TABLE) for r in judged],
         )
     return out
 
@@ -3016,7 +2980,7 @@ def _content_where(
         # pinned index to every key range a kept granule overlaps), so by the names alone:
         # a key whose newest version is pinned has one, and FINAL over these keys keeps the
         # same rows.
-        names = label_scope.key_sql(label, params, table="loom.memory")
+        names = label_scope.key_sql(label, params, table=MEMORY_TABLE)
         where.append(
             "(agent, user_id, session_id, memory_key) IN ("
             " SELECT agent, user_id, session_id, memory_key FROM loom.memory"
@@ -3138,7 +3102,7 @@ async def list_by_namespace(
     label = await label_scope.scope(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params, table="loom.memory"),
+        label_scope.namespaces_sql(label, params, table=MEMORY_TABLE),
         "status != 'rejected'",
     ]
     if not include_tombstoned:
@@ -3321,7 +3285,7 @@ async def _locate_then_preview(
         SELECT memory_id, version, value_preview
         FROM loom.memory
         WHERE org = {{org:String}}
-          AND {label_scope.key_sql(label, fetch_params, table="loom.memory")}
+          AND {label_scope.key_sql(label, fetch_params, table=MEMORY_TABLE)}
           AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
         LIMIT 1 BY memory_id, version
         """,
@@ -3472,7 +3436,7 @@ async def live_keys(
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
+        await label_scope.where(params, org=org, targets=[namespace], table=MEMORY_TABLE),
         # list_by_namespace's predicates: an exporter reads a key outside its listing as
         # a row its pages skipped.
         "status != 'rejected'",
@@ -3552,7 +3516,7 @@ async def count_by_namespace(
     label = await label_scope.scope(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params, table="loom.memory"),
+        label_scope.namespaces_sql(label, params, table=MEMORY_TABLE),
         "status != 'rejected'",
     ]
     if not include_tombstoned:
