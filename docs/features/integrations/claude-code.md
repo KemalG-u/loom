@@ -638,12 +638,15 @@ not read that file, so an automatic answer that served per-item content is also 
 from its hook.
 
 A forked or resumed session's run continues the run before it, so what that run read counts
-as this run's. A resumed session's run, a resumed fork's included, begins with the run its
-earlier begin answered as `parent_run`, where that is another id than the one the begin asks
-for; a resume that asks the same id opens that run again and names none. Otherwise a forked
-session's run begins with the run of the session it was made from. Where the server refuses
-the link (a parent run it does not find, the run itself, or a chain too long), the begin is
-sent again without it.
+as this run's. A resumed session's begin asks the id its earlier begin asked, and the server
+answers the earlier run again where it can: that id, or its own id for it, which it derives
+from the session and the id asked. Only where neither is the caller's to open does it answer
+a fresh id. So where the earlier begin was answered another id than the one it asked, the
+resumed session's first begin, a resumed fork's included, names that run as `parent_run`: a
+fresh run is linked to it, and where the server answers the earlier run again, the link names
+the run itself and the begin goes again without it. Otherwise a forked session's run begins
+with the run of the session it was made from. Where the server refuses the link (a parent run
+it does not find, the run itself, or a chain too long), the begin is sent again without it.
 
 The server keeps a memory in your own memories alone when it drew on per-item content that
 not every reader of the namespace may see, and names it so on the write's answer
@@ -1962,12 +1965,12 @@ as before, and are labelled from the same run once they read it.
   flusher a later Stop starts sends it again unchanged, to the same server with the same
   token, 30 seconds later and then at doubling waits up to an hour, never sooner than the
   answer's `retry_after_s`; it is never rebuilt from the transcript. A session's held
-  writes of one kind go one at a time, oldest first, and a brief made while an earlier one
-  of the session is held waits behind it, so the brief is revised with its windows in
-  order. A resend the server holds again, answers 429 or marks `retryable: true` is kept;
-  one that lands, is refused or may have been stored is dropped, and so is one held for
-  seven days or whose session went off the record or was flagged by the session rule since.
-  At most 100 are held. A memory window is not held: its op is not idempotent, so the server
+  writes of one kind go one at a time, oldest first, each once its own wait is over, and a
+  brief made while an earlier one of the session is held waits behind it, so the brief is
+  revised with its windows in order. A resend the server holds again, answers 429 or marks
+  `retryable: true` is kept; one that lands, is refused or may have been stored is dropped,
+  and so is one held for seven days or whose session went off the record or was flagged by
+  the session rule since. At most 100 are held. A memory window is not held: its op is not idempotent, so the server
   marks such an answer `retryable: false`, and the window's turns are sent again from the
   transcript at the next Stop, as for any refusal.
 - Before every replica runs the release that labels writes, a write whose label names

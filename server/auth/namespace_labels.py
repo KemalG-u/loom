@@ -1316,6 +1316,9 @@ def drop_shadow_sets(org: str, shadow: str) -> None:
     """Forget what this process read of `shadow`'s label sets, and of the org's sets holding
     a person's kept entry (`kept_sets`): a write just added one."""
     _shadow_sets.pop((org, shadow, grant_cache.mark(org, SETS)))
+    # Both copies are keyed by the org's mark, which moves only once this process's poll or
+    # listener hears the change: until then the write's own process, and one whose read
+    # missed a set another process added, would still answer from them.
     _kept_sets.pop_where(lambda key, _held: key[0] == org)
 
 

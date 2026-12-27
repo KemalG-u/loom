@@ -16,7 +16,8 @@
 // they were made, and a flusher post of an op its session holds an earlier
 // write of is held behind it, unsent (heldAhead), with the citation it was to
 // be sent with (`derivation`). A queue waits while its oldest write is not due
-// or another flusher is sending one of its writes (a claim).
+// or another flusher is sending one of its writes (a claim), and a resend stops
+// at the first of its writes not due.
 //
 // A held write goes again only to the server and token it was sent with (the
 // token kept as a fingerprint, never itself), only while its session reads on

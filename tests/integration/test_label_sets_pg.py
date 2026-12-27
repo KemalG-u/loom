@@ -160,9 +160,10 @@ async def _kept_head(
     *,
     gone: bool,
     removed: list[str] | None = None,
+    status: str = "active",
 ) -> None:
-    """A head of `shadow` stored under `label_set_id`, tombstoned when `gone`, carrying the
-    removal entries `removed`."""
+    """A head of `shadow` stored under `label_set_id` at `status`, tombstoned when `gone`,
+    carrying the removal entries `removed`."""
     memory_id = uuid.uuid4()
     row = {
         "org": org,
@@ -178,6 +179,7 @@ async def _kept_head(
         "reach_removed": removed or [],
         "content_sha256": "c" * 64,
         "tombstoned_at": datetime(2026, 1, 2, tzinfo=UTC) if gone else None,
+        "status": status,
     }
     await admin.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
@@ -199,8 +201,8 @@ async def test_the_kept_count_finds_the_persons_sets_and_counts_their_live_heads
     whose entries hold the person's kept entry, its id past the signed range read back
     unsigned (`namespace_labels.kept_sets`), and the live heads under those sets, counted
     per shadow and stopping at the cap (`reads.set_row_counts`). A removed set, another
-    person's, a tombstoned head, a head under another set and one that carries a removal
-    entry the request does not hold count none."""
+    person's, a tombstoned head, a superseded, duplicate or proposed one, a head under
+    another set and one that carries a removal entry the request does not hold count none."""
     mine, theirs = label_scope.kept_entry("p1"), label_scope.kept_entry("p2")
     big = 2**63 + 5
     async with _authority(monkeypatch) as admin:
@@ -229,6 +231,8 @@ async def test_the_kept_count_finds_the_persons_sets_and_counts_their_live_heads
             ("d~derived", "k6", 11, False),
         ):
             await _kept_head(admin, org, shadow, key, set_id, gone=gone)
+        for key, status in (("k8", "superseded"), ("k9", "duplicate"), ("k10", "proposed")):
+            await _kept_head(admin, org, "c~derived", key, 11, gone=False, status=status)
         sets = {"c~derived": {11}, "d~derived": {big}}
         every = label_scope.LabelScope(targets=("c", "d"))
 

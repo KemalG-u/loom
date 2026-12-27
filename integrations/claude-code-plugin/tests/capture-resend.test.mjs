@@ -340,6 +340,25 @@ test("a queue waits while its oldest write is not due or another flusher sends o
   assert.equal(heldAhead("observe.record", "s1", opts), false);
 });
 
+test("a later write of a queue waits out its own wait once the writes before it landed", async () => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env };
+  holdWrite("session.brief_save", brief(1), { ...opts, session: "s1", now: 1 });
+  holdWrite("session.brief_save", brief(2), { ...opts, session: "s1", res: pending({ retry_after_s: 7200 }), now: 2 });
+  const sent = [];
+  const landing = async (_op, body) => (sent.push(body.text), OK);
+  const resend = (now) => resendHeld(landing, { ...opts, now, mayGo: () => true });
+  assert.deepEqual(await resend(60_000), { sent: 1, held: 0, dropped: 0 });
+  assert.deepEqual(sent, ["window 1"], "the second is not due yet");
+  assert.deepEqual(
+    entries(env).map(({ body, attempts }) => [body.text, attempts]),
+    [["window 2", 0]],
+  );
+  assert.deepEqual(await resend(7_300_000), { sent: 1, held: 0, dropped: 0 });
+  assert.deepEqual(sent, ["window 1", "window 2"]);
+  assert.deepEqual(heldFiles(env), []);
+});
+
 test("a post of an op its session holds an earlier write of is held behind it, unsent", async () => {
   const cursor = new Map([["/c", "40"]]);
   const io = { read: (p) => cursor.get(p) ?? "", write: (p, n) => cursor.set(p, String(n)) };

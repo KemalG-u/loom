@@ -171,6 +171,51 @@ async def test_the_count_stops_at_ten_thousand_and_says_so(
     assert [cap for _, cap in reads.counted] == [10_000]
 
 
+@pytest.mark.parametrize(
+    ("live", "link"),
+    [
+        ({"eng~derived": 12_000, "ops~derived": 3}, f"{ORIGIN}/memories"),
+        ({"eng~derived": 12_000}, f"{ORIGIN}/memories?namespace=eng"),
+    ],
+    ids=["two-namespaces", "one-namespace"],
+)
+async def test_a_capped_count_links_every_namespace_its_sets_are_in(
+    monkeypatch: pytest.MonkeyPatch, live: dict[str, int], link: str
+) -> None:
+    """A count stopped at its cap in one shadow links no one namespace while another holds
+    a set it admits, whatever that shadow's rows."""
+    shadows = sorted(live)
+    reads = _Reads(
+        monkeypatch,
+        sets={s: frozenset({3}) for s in shadows},
+        admitted={s: (3,) for s in shadows},
+        live=live,
+    )
+
+    out = await kept_count.kept_count(ORG)
+
+    assert (out.count, out.capped, out.link) == (10_000, True, link)
+    assert [len(asked) for asked, _ in reads.counted] == [len(shadows)]
+
+
+async def test_a_shadow_past_the_item_check_in_a_target_not_read_leaves_the_count_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads = _Reads(
+        monkeypatch,
+        sets={
+            "eng~derived": frozenset({3}),
+            "fin~derived": frozenset(range(1, label_scope.SHADOW_IDS_BOUND_MAX + 2)),
+        },
+        admitted={"eng~derived": (3,)},
+        readable={"eng"},
+        live={"eng~derived": 1},
+    )
+
+    assert (await kept_count.kept_count(ORG)).count == 1
+    assert reads.scopes == [(ORG, ("eng",))]
+
+
 async def test_no_readable_target_counts_zero_without_a_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -372,6 +417,26 @@ async def test_the_pack_waits_for_a_count_the_sections_finish_before(
     assert out.kept == KeptCount(count=3, link=f"{ORIGIN}/memories")
 
 
+async def test_a_count_past_its_bound_leaves_no_kept_in_a_pack_with_no_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session start sends no deadline: the pack stops waiting for the count at its own
+    bound and answers the sections whole, with no `kept`."""
+    monkeypatch.setattr(context_pack, "_pack_memories", _no_memories)
+    monkeypatch.setattr(context_pack, "_KEPT_TIMEOUT_S", 0.05)
+
+    async def endless(org: str) -> KeptCount:
+        await asyncio.Event().wait()
+        raise AssertionError("never answered")
+
+    monkeypatch.setattr(context_pack, "kept_count", endless)
+
+    out = await asyncio.wait_for(handle_context_pack(_pack(kept_count=True)), timeout=5)
+
+    assert out.kept is None
+    assert (out.partial, out.partial_reason) == (False, "")
+
+
 async def test_a_count_the_deadline_cuts_leaves_no_kept_and_no_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -486,9 +551,10 @@ async def _put_row(
     *,
     gone: bool = False,
     removed: Iterable[str] = (),
+    status: str = "active",
 ) -> None:
-    """A version of `key` in `ns` under label set `label`, tombstoned when `gone`, carrying
-    the removal entries `removed`."""
+    """A version of `key` in `ns` under label set `label` at `status`, tombstoned when
+    `gone`, carrying the removal entries `removed`."""
     row: dict[str, Any] = {
         "org": org,
         "namespace": ns,
@@ -498,6 +564,7 @@ async def _put_row(
         "label_set_id": label,
         "version": version,
         "reach_removed": list(removed),
+        "status": status,
     }
     if gone:
         row["tombstoned_at"] = "2026-01-02 00:00:00"
@@ -508,9 +575,10 @@ async def _put_row(
 async def test_a_shadows_live_rows_under_the_sets_are_counted_to_the_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the latest version of a row counts, a tombstoned one and a row of another set,
-    shadow or org do not, every shadow is counted in one statement, and the count stops at
-    its cap in all."""
+    """Only the latest version of a row counts, and only while a read serves it: a
+    tombstoned one, a superseded, duplicate or proposed one and a row of another set, shadow
+    or org do not. Every shadow is counted in one statement, and the count stops at its cap
+    in all."""
     kept = KeptCH(tmp_path, ddl("memory"))
     monkeypatch.setattr(ch, "get_client", lambda: kept)
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -521,6 +589,9 @@ async def test_a_shadows_live_rows_under_the_sets_are_counted_to_the_cap(
     await _put_row(kept, ORG, "eng~derived", "k3", 3, 1)
     await _put_row(kept, ORG, "eng~derived", "k3", 3, 2, gone=True)
     await _put_row(kept, ORG, "eng~derived", "k4", 9, 1)
+    await _put_row(kept, ORG, "eng~derived", "k7", 3, 1, status="conflicted")
+    for key, status in (("k8", "superseded"), ("k9", "duplicate"), ("k10", "proposed")):
+        await _put_row(kept, ORG, "eng~derived", key, 3, 1, status=status)
     await _put_row(kept, ORG, "ops~derived", "k5", 3, 1)
     await _put_row(kept, "globex", "eng~derived", "k6", 3, 1)
 
@@ -528,7 +599,7 @@ async def test_a_shadows_live_rows_under_the_sets_are_counted_to_the_cap(
         return await memory_reads.set_row_counts(ORG, sets, label=_READS_ALL, cap=cap)
 
     sets = {"eng~derived": {3, 4}, "ops~derived": {3}}
-    assert await count(sets, 100) == {"eng~derived": 2, "ops~derived": 1}
+    assert await count(sets, 100) == {"eng~derived": 3, "ops~derived": 1}
     # a set is counted only in its own shadow
     assert await count({"eng~derived": {4}, "ops~derived": {9}}, 100) == {"eng~derived": 1}
     assert sum((await count(sets, 2)).values()) == 2

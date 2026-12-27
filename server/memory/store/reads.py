@@ -3692,8 +3692,8 @@ async def set_row_counts(
     cap: int,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """How many live memory rows each derived shadow of `sets` holds under one of its label
-    sets there, less the rows the removal entries of `label` leave out
+    """How many served memory rows (`SERVED_ROWS`) each derived shadow of `sets` holds under
+    one of its label sets there, less the rows the removal entries of `label` leave out
     (`label_scope.shadow_removals_and`), at most `cap` in all; a shadow with none is left
     out. One statement reads every shadow on the sort key's prefix and stops at its cap,
     cut in more only where the (shadow, set) pairs pass what one parameter carries. Under
@@ -3714,7 +3714,7 @@ async def set_row_counts(
                 "SELECT namespace, count() AS n FROM (SELECT namespace FROM loom.memory FINAL "
                 "WHERE org = {org:String} AND namespace IN {shadows:Array(String)} "
                 "AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))} "
-                f"AND tombstoned_at IS NULL{removals} LIMIT {{cap:UInt32}}) GROUP BY namespace",
+                f"AND {SERVED_ROWS}{removals} LIMIT {{cap:UInt32}}) GROUP BY namespace",
                 params,
             )
         for r in rows:

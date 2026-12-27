@@ -380,11 +380,11 @@ export const RESEND_MAX = 8;
  * and headers it was held with, through `post(op, body, headers)` (a WireResult),
  * at most RESEND_MAX of them and none started after `startBy` (epoch ms). One
  * session's writes of one op go one at a time, oldest first, and stop at the
- * first that stays held, so none lands before an earlier one; the queues go side
- * by side (dueHeld). Each is claimed first (claimHeld), so two flushers never send
- * one twice. A write held behind an earlier one, never sent, goes through the
- * citation it names (sendCited), and is kept as that send carried it. By the
- * answer:
+ * first that stays held or is not due by `now`, so none lands before an earlier
+ * one or before its own wait; the queues go side by side (dueHeld). Each is
+ * claimed first (claimHeld), so two flushers never send one twice. A write
+ * held behind an earlier one, never sent, goes through the citation it names
+ * (sendCited), and is kept as that send carried it. By the answer:
  *   ok                 dropped: it landed
  *   held again, or refused for now (refusedForNow: 429, `retryable: true`)
  *                      kept, its wait doubled, and never shorter than the
@@ -415,7 +415,8 @@ export async function resendHeld(
   await Promise.all(
     dueHeld({ serverUrl, token, now, env }).map(async (queue) => {
       for (const { file, entry } of queue) {
-        if (left <= 0 || Date.now() >= startBy) return;
+        // A later write of the queue can wait longer than its head: it waits for a later run.
+        if (left <= 0 || Date.now() >= startBy || entry.next_ms > now) return;
         const claim = claimHeld(file);
         // Another flusher took it, and sends the rest of its queue after it.
         if (!claim) return;

@@ -85,7 +85,10 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
  *  made from, as its record names it, by the id that session's begin answered,
  *  else the one derived from it. "" for a new session, and where that run is
  *  the id this begin asks for (a compaction keeps its run, and a resume asking
- *  the same id opens that run again). */
+ *  the same id opens that run again). Where the earlier begin was answered the
+ *  server's own id for the one asked, derived from the session, the resume is
+ *  answered that run again: the link names the run itself (`parent_is_self`),
+ *  and the begin goes again without it (loom-run.mjs). */
 export function parentRunOf(sessionId, { tmp = os.tmpdir(), client = hookClient(), env = process.env } = {}) {
   const own = runIdFor(sessionId, client);
   const ended = endedRunOf(sessionId, tmp);

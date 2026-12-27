@@ -3055,15 +3055,19 @@ async def _pack_scoped_ended(st: _PackState) -> None:
 
 
 # The count of the caller's kept rows runs beside the sections too, under this name; it is
-# no section and renders nothing. The pack waits for it as for a section.
+# no section and renders nothing. The pack waits for it as for a section, for at most
+# `_KEPT_TIMEOUT_S`.
 _KEPT = "kept"
+# not a setting: bounds what the count adds to a session start, whose pack sends no deadline
+_KEPT_TIMEOUT_S = 1.5
 
 
 async def _pack_kept(st: _PackState) -> None:
     """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
-    fails is noted and leaves no count, as one the deadline cuts does, and neither is named
-    in the pack's cut."""
-    st.kept = await kept_count(st.input.org)
+    fails or runs past `_KEPT_TIMEOUT_S` is noted and leaves no count, as one the deadline
+    cuts does, and none is named in the pack's cut."""
+    async with asyncio.timeout(_KEPT_TIMEOUT_S):
+        st.kept = await kept_count(st.input.org)
 
 
 # The sections a pack runs, in `_section_work`'s order: the order of its coverage legs. No

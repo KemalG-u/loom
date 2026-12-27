@@ -13,7 +13,10 @@ the next flusher lands it unchanged under them.
 A session whose earlier run, answered under another id than the session's own, read `P`
 is resumed: the run hook's first `run.begin` names that run as `parent_run`, the server
 links it, and x's write under the resumed run is kept in x's own scope, where a write under
-a run that continues none is stored for every reader of `eng`.
+a run that continues none is stored for every reader of `eng`. Where the earlier run is the
+server's own id for the session's, the resumed begin is answered that run again: the link
+is refused as the run itself, the begin goes again without it, and x's write under the run
+is kept from its earlier reads.
 
 Runs against this process's ClickHouse (LOOM_CH_*), with node on PATH.
 """
@@ -315,3 +318,60 @@ async def test_a_resumed_sessions_run_continues_its_earlier_run_and_its_write_is
     other = {**body, "memory_key": "fresh-note"}
     out = await w.ok("xw", "memory.set", other, **{"X-Loom-Run-Id": str(fresh["run_id"])})
     assert not out.get("withheld"), out
+
+
+async def test_a_resume_answered_the_servers_own_id_again_opens_the_earlier_run(
+    writes: Writes,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """Bot w holds the session's own run id in `eng`, so x's begin is answered the server's
+    id for it, derived from the session; the resumed session's begin is answered that id
+    again, so its link to it is refused `parent_is_self` and the begin goes again without
+    it, and x's write under the run is kept from what the run read before."""
+    if not shutil.which("node"):
+        pytest.skip("the hooks need node on PATH")
+    w = writes.w
+    session = f"s{uuid.uuid4().hex[:8]}"
+    asked = f"cc-{session}"
+    begin = {"namespace": ENG, "agent": AGENT, "goal": "g", "run_id": asked, "session_id": session}
+    assert (await w.ok("wr", "run.begin", begin))["run_id"] == asked
+    state = tmp_path / f"loom-run-{hashlib.sha1(session.encode()).hexdigest()[:12]}.json"
+    prompt = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt": "go on with the price review",
+        "cwd": str(tmp_path),
+    }
+    token = w.tokens["xw"]
+    seen: list[dict[str, Any]] = []
+
+    async with _forwarding(w.http, seen) as url:
+
+        async def begun() -> str:
+            # A begin the hook's short bound cut is asked again by the next prompt.
+            for _ in range(3):
+                await _hook(tmp_path, url, token, "loom-run.mjs", prompt)
+                if (ran := json.loads(state.read_text())).get("begun"):
+                    return str(ran["run_id"])
+            raise AssertionError(seen)
+
+        earlier = await begun()
+        assert earlier != asked
+        await writes.read(w.item_p, key=f"run:{earlier}")
+        # SessionEnd leaves the run's id in the session's run state, no longer begun.
+        _private(state, {"run_id": earlier})
+        first = len(_requests(seen, "run.begin"))
+        assert await begun() == earlier
+
+    resumed = _requests(seen, "run.begin")[first:]
+    linked = [r for r in resumed if "parent_run" in r["body"]]
+    assert linked, resumed
+    for r in linked:
+        assert r["body"]["parent_run"] == earlier, r
+        assert r["answer"]["detail"]["reason"] == "parent_is_self", r
+    assert "parent_run" not in resumed[-1]["body"], resumed
+    assert resumed[-1]["answer"]["run_id"] == earlier, resumed
+
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "reopened-note", "value": TEXT}
+    out = await w.ok("xw", "memory.set", body, **{"X-Loom-Run-Id": earlier})
+    assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out

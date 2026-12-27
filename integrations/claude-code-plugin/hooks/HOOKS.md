@@ -198,11 +198,12 @@ is JSON on stdin.
   again to the server and token they were held for, waiting 30 s and doubling
   to an hour, never sooner than the answer's `retry_after_s`. One session's
   held writes of one op go one at a time, oldest first, and stop at the first
-  that stays held, so a brief is revised with its windows in order. One the
-  server holds again, answers 429 or marks `retryable: true` stays; one that
-  landed, was refused or may have been kept is dropped, and so is one held
-  seven days ago or whose session now reads off the record or flagged by the
-  session rule of the client that held it. At most 100 are held.
+  that stays held or is not due, so a brief is revised with its windows in
+  order and no write goes before its own wait. One the server holds again,
+  answers 429 or marks `retryable: true` stays; one that landed, was refused
+  or may have been kept is dropped, and so is one held seven days ago or whose
+  session now reads off the record or flagged by the session rule of the
+  client that held it. At most 100 are held.
 - **Conversation turns land in transcript order.** The server stamps a turn
   when its `conversation.append` arrives, so the flusher sends a Stop's turns
   one at a time, starts none after four request bounds, and stops at the
@@ -516,6 +517,9 @@ SessionStart's detached `loom-instructions offer-refresh`
   one the begin asks for (`parentRunOf` in `lib/run-hook.mjs`); otherwise a
   forked session's names the run of the session it was made from. A 404,
   `parent_is_self` or `parent_chain_too_long` sends it again without the link.
+  The link holds where the server answers the resumed begin a fresh id; where
+  it answers its own id for the one asked, derived from the session, it is the
+  earlier run again, and the link is refused as `parent_is_self`.
 - **Kept memories.** The SessionStart pack asks for the count of the person's
   rows kept in their own scope because they drew on items only some readers
   may open (`kept_count`). A count above 0 is one line after the other
