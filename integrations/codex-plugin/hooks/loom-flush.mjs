@@ -80,7 +80,7 @@ async function main() {
       post,
       cursor,
       appendsStartBy,
-      hold: (op, body, headers, session) => holdWrite(op, body, { session, headers, serverUrl, token }),
+      hold: (op, body, kept) => holdWrite(op, body, { ...kept, serverUrl, token }),
       // Keep what the server said about the Record conversations switch, so
       // the next Stop does not send turns it will not keep.
       noteRecording: (appends, replies) => {

@@ -183,17 +183,22 @@ is JSON on stdin.
   or was never reached: a post whose outcome is unknown (no answer in time, a
   reset, a 5xx that may have kept it) is not sent again, since a resend could
   extract the window twice.
-- **A write held for an unreadable record goes again unchanged.** A capture,
-  a memory window or a brief the server answers 503 `derivation_pending` or
-  `run_label_unavailable` (what labels it could not be read, so nothing was
-  stored) is kept whole, as last sent, in its own file under
-  `~/.loom/state/held/` (`lib/held-writes.mjs`), and its window's cursor is
-  not put back. The flusher a later Stop starts, and every flusher after its
-  job, sends the due ones again to the server and token they were held for,
-  waiting 30 s and doubling to an hour while the server holds them; one that
-  landed, was refused or may have been kept is dropped, and so is one held
-  seven days ago or whose session now reads off the record or flagged by the
-  session rule. At most 100 are held.
+- **A write held for an unreadable record goes again unchanged.** A post the
+  server answers 503 `derivation_pending` or `run_label_unavailable` (what
+  labels it could not be read, so nothing was stored) and does not mark
+  `retryable: false` is kept whole, as last sent, in its own file under
+  `~/.loom/state/held/` (`lib/held-writes.mjs`): a capture or a brief. A
+  flusher post kept so keeps its cursor where it is. A memory window, a save's
+  included, is not held: its op is not idempotent, so the server marks such an
+  answer `retryable: false`, its cursor is put back and a save reports it
+  failed, as for any refusal. The flusher a later Stop starts, and
+  every flusher after its job, sends the due ones again to the server and
+  token they were held for, waiting 30 s and doubling to an hour, never sooner
+  than the answer's `retry_after_s`. One the server holds again, answers 429
+  or marks `retryable: true` stays; one that landed, was refused or may have
+  been kept is dropped, and so is one held seven days ago or whose session
+  now reads off the record or flagged by the session rule. At most 100 are
+  held.
 - **Conversation turns land in transcript order.** The server stamps a turn
   when its `conversation.append` arrives, so the flusher sends a Stop's turns
   one at a time, starts none after four request bounds, and stops at the
@@ -501,18 +506,19 @@ SessionStart's detached `loom-instructions offer-refresh`
   that line, lifting only the person's own switch where one is set.
   `loom-tool-hold` does not deny the agent's Loom tools in a flagged session
   unless the person's switch holds them.
-- **Forks and resumes.** A forked session's first `run.begin` names the run of
-  the session it was made from as `parent_run` (`parentRunOf` in
-  `lib/run-hook.mjs`), and a resumed session's names the run its earlier begin
-  answered, which SessionEnd keeps in the run state, where that is another id
-  than the one the begin asks for; a 404, `parent_is_self` or
-  `parent_chain_too_long` sends it again without the link.
+- **Forks and resumes.** A resumed session's first `run.begin`, a resumed
+  fork's included, names as `parent_run` the run its earlier begin answered,
+  which SessionEnd keeps in the run state, where that is another id than the
+  one the begin asks for (`parentRunOf` in `lib/run-hook.mjs`); otherwise a
+  forked session's names the run of the session it was made from. A 404,
+  `parent_is_self` or `parent_chain_too_long` sends it again without the link.
 - **Kept memories.** The SessionStart pack asks for the count of the person's
   rows kept in their own scope because they drew on items only some readers
   may open (`kept_count`). A count above 0 is one line after the other
-  notices, with the dashboard page that lists them, or the last line after
-  the primer where the host shows no notice; never inside the primer, which
-  the host caches (`keptLine` in `lib/session-start.mjs`).
+  notices, with the dashboard's Memories page, or, where the host shows no
+  notice, the last line after the primer, as a `Tell the user once:` line;
+  never inside the primer, which the host caches (`keptLine` in
+  `lib/session-start.mjs`). A count the server cannot read whole prints none.
 - **The MCP endpoint.** When `server_url` names another `include_per_item`
   than `automatic_per_item`, or none while the option is not `own`, the
   SessionStart primer says so (`endpointPerItemNotice`): the plugin cannot

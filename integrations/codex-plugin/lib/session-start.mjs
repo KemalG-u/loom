@@ -422,13 +422,14 @@ function keptLink(link, serverUrl) {
 
 /** sessionStartOutput with the kept line (keptLine) added: after the other notices
  *  where the host shows the person one (`systemMessage`), else as the last line,
- *  after the primer. The primer's text is the same with the line or without: the
- *  host sends it in one cached block, which a count that changes would rewrite. */
+ *  after the primer, as a line the agent passes on (noticeLineOf). The primer's
+ *  text is the same with the line or without: the host sends it in one cached
+ *  block, which a count that changes would rewrite. */
 export function startOutputWithKept(primer, notice, kept, { systemMessage = false } = {}) {
   if (!kept) return sessionStartOutput(primer, notice);
   if (systemMessage) return sessionStartOutput(primer, [notice, kept].filter(Boolean).join("\n"));
   const lead = primer && !primer.endsWith("\n") ? `${primer}\n` : primer;
-  return sessionStartOutput(`${lead}${kept}\n`, notice);
+  return sessionStartOutput(`${lead}${noticeLineOf({ text: kept })}\n`, notice);
 }
 
 /** What the SessionStart hook prints for a session whose token no header

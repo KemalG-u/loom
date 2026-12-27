@@ -214,9 +214,10 @@ Code, every text a hook hands its host shows each character that is not drawn as
 
 As under Claude Code, session start counts the person's [kept
 memories](claude-code.md#kept-memories). Codex shows no hook `systemMessage`, so the line is
-the last one of the hook's output, after the primer, for the agent to read. A resumed or
-forked session's run continues the run of the session it came from, and a write held for an
-unreadable record goes again unchanged ([hook writes and labels](claude-code.md#hook-writes-and-labels)).
+the last one of the hook's output, after the primer, as a `Tell the user once:` line for the
+agent to pass on. A resumed or forked session's run continues the run of the session it came
+from, and a write held for an unreadable record goes again unchanged ([hook writes and
+labels](claude-code.md#hook-writes-and-labels)).
 
 ## Documents that cover a file
 

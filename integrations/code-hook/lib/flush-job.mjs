@@ -55,7 +55,7 @@ import { fileURLToPath } from "node:url";
 
 import { automaticPerItemSetting } from "./automatic-reads.mjs";
 import { releaseLease } from "./cursor-lease.mjs";
-import { claimHeld, dueHeld, heldFor, heldMayGo, heldWaitMs, settleHeld } from "./held-writes.mjs";
+import { claimHeld, dueHeld, heldFor, heldMayGo, heldWaitMs, refusedForNow, settleHeld } from "./held-writes.mjs";
 import { loomConfig, redactSecrets } from "./loom-client.mjs";
 import { sendCited } from "./run-citation.mjs";
 import {
@@ -277,8 +277,9 @@ const isPathId = (v) => typeof v?.path === "string" && typeof v.id === "string";
  *   cursor.write(path, n)
  *   release(path, id)       — removes the job's cursor lease
  *   noteRecording(appends, replies) — what the replies said about recording
- *   hold(op, body, headers, session) — keeps a post the server held for an
- *                             unreadable record (holdWrite); true when kept
+ *   hold(op, body, {headers, session, res}) — keeps a post the server held
+ *                             for an unreadable record, with the answer `res`
+ *                             that held it (holdWrite); true when kept
  *   appendsStartBy          — epoch ms after which no append starts
  * Returns { postsOk, appendsOk, outcomes, results }: each post's Outcome and answer.
  */
@@ -300,7 +301,9 @@ export async function runFlushJob(
   const outcomes = results.map(outcomeOf);
   // A post held for an unreadable record goes again as it was sent (resendHeld).
   const held = sent.map(
-    (r, i) => heldFor(results[i]) && Boolean(hold(posts[i].op, r.value.sent, posts[i].headers ?? null, sid)),
+    (r, i) =>
+      heldFor(results[i]) &&
+      Boolean(hold(posts[i].op, r.value.sent, { headers: posts[i].headers ?? null, session: sid, res: results[i] })),
   );
   const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
   // A deferred window's queue id, for its save's report and for a later save
@@ -346,7 +349,9 @@ export const RESEND_MAX = 8;
  * at most RESEND_MAX of them, oldest first. Each is claimed first (claimHeld), so
  * two flushers never send one twice. By the answer:
  *   ok                 dropped: it landed
- *   held again         kept, its wait doubled (heldWaitMs)
+ *   held again, or refused for now (refusedForNow: 429, `retryable: true`)
+ *                      kept, its wait doubled, and never shorter than the
+ *                      answer's `retry_after_s` (heldWaitMs)
  *   unreached          kept, its wait as it was (the gate or the network held it)
  *   refused, unknown   dropped: a refusal a resend repeats, or a write that may
  *                      have been kept, which is never sent twice
@@ -375,14 +380,15 @@ export async function resendHeld(
         res = CLIENT_ERROR;
       }
       const outcome = outcomeOf(res);
-      const again = heldFor(res) ? entry.attempts + 1 : outcome === "unreached" ? entry.attempts : -1;
+      const later = heldFor(res) || (outcome === "refused" && refusedForNow(res));
+      const again = later ? entry.attempts + 1 : outcome === "unreached" ? entry.attempts : -1;
       if (outcome === "ok") counts.sent += 1;
       else if (again >= 0) counts.held += 1;
       else counts.dropped += 1;
       settleHeld(
         file,
         claim,
-        again >= 0 ? { ...entry, attempts: again, next_ms: Date.now() + heldWaitMs(again) } : null,
+        again >= 0 ? { ...entry, attempts: again, next_ms: Date.now() + heldWaitMs(again, res) } : null,
       );
     }),
   );

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, namespace_labels, reach
-from server.core import ch, label_scope, per_item_scope, pg, request_work
+from server.core import ch, grant_cache, label_scope, per_item_scope, pg, request_work
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.api.models_context import ContextPackInput, KeptCount
 from server.memory.app import context_pack, kept_count, labels
@@ -26,8 +26,9 @@ ORIGIN = "https://loom.example.com"
 
 class _Reads:
     """The reads one count makes, faked: the label sets holding the person's kept entry,
-    the targets the caller reads, the sets the request's scope admits and each shadow's
-    live rows under the sets it is asked for."""
+    the targets the caller reads (or whose grant is `unverified`), the sets the request's
+    scope admits, with the shadows it could not read whole, and each shadow's live rows
+    under the sets it is asked for."""
 
     def __init__(
         self,
@@ -36,20 +37,26 @@ class _Reads:
         sets: Mapping[str, frozenset[int]],
         admitted: Mapping[str, tuple[int, ...]] | None = None,
         readable: Iterable[str] | None = None,
+        unverified: Iterable[str] = (),
+        capped: Iterable[str] = (),
+        shadows_unread: bool = False,
         live: Mapping[str, int] | None = None,
         person: str = "ana",
     ) -> None:
         self.sets = dict(sets)
         self.admitted = dict(admitted if admitted is not None else {})
         self.readable = None if readable is None else set(readable)
+        self.unverified = set(unverified)
+        self.capped = frozenset(capped)
+        self.shadows_unread = shadows_unread
         self.live = dict(live or {})
         self.kept_sets: list[tuple[str, str]] = []
         self.scopes: list[tuple[str, tuple[str, ...]]] = []
         self.bound: list[per_item_scope.PerItemScope] = []
-        self.counted: list[tuple[str, frozenset[int], int]] = []
+        self.counted: list[tuple[dict[str, frozenset[int]], int]] = []
         monkeypatch.setattr(labels, "request_person", lambda: person)
         monkeypatch.setattr(namespace_labels, "kept_sets", self._kept_sets)
-        monkeypatch.setattr(authz, "readable_among", self._readable_among)
+        monkeypatch.setattr(authz, "row_reach", self._row_reach)
         monkeypatch.setattr(label_scope, "scope", self._scope)
         monkeypatch.setattr(kept_rows, "count_live", self._count_live)
         monkeypatch.setattr(kept_count, "dashboard_origin", lambda: ORIGIN)
@@ -58,9 +65,10 @@ class _Reads:
         self.kept_sets.append((org, person))
         return self.sets
 
-    async def _readable_among(self, org: str, namespaces: Any, *, unverified: str) -> list[str]:
-        names = sorted(set(namespaces))
-        return [n for n in names if self.readable is None or n in self.readable]
+    async def _row_reach(self, org: str, namespace: str) -> bool | None:
+        if namespace in self.unverified:
+            return None
+        return self.readable is None or namespace in self.readable
 
     async def _scope(self, org: str, targets: Any) -> label_scope.LabelScope:
         key = tuple(sorted(targets))
@@ -68,11 +76,21 @@ class _Reads:
         self.bound.append(per_item_scope.current())
         # The installed loader notes what it admits for the run's record of the reads.
         request_work.note_admitted(self.admitted, {})
-        return label_scope.LabelScope(targets=key, shadows=self.admitted)
+        return label_scope.LabelScope(
+            targets=key,
+            shadows=self.admitted,
+            capped=self.capped,
+            shadows_unread=self.shadows_unread,
+        )
 
-    async def _count_live(self, org: str, shadow: str, sets: Any, *, cap: int) -> int:
-        self.counted.append((shadow, frozenset(sets), cap))
-        return min(self.live.get(shadow, 0), cap)
+    async def _count_live(self, org: str, sets: Mapping[str, Any], *, cap: int) -> dict[str, int]:
+        asked = {shadow: frozenset(ids) for shadow, ids in sets.items() if ids}
+        self.counted.append((asked, cap))
+        out: dict[str, int] = {}
+        for shadow in sorted(asked):
+            if n := min(self.live.get(shadow, 0), cap - sum(out.values())):
+                out[shadow] = n
+        return out
 
 
 async def test_a_person_with_no_kept_rows_counts_zero_and_reads_no_scope(
@@ -105,9 +123,9 @@ async def test_only_the_sets_the_scope_admits_in_targets_the_caller_reads_are_co
 
     assert out == KeptCount(count=2, capped=False, link=f"{ORIGIN}/memories?namespace=eng")
     assert reads.scopes == [(ORG, ("eng", "ops"))]
+    # one count over every shadow, of the sets the scope admits alone
     assert reads.counted == [
-        ("eng~derived", frozenset({3}), 10_000),
-        ("ops~derived", frozenset({5}), 9_998),
+        ({"eng~derived": frozenset({3}), "ops~derived": frozenset({5})}, 10_000)
     ]
 
 
@@ -136,12 +154,58 @@ async def test_the_count_stops_at_ten_thousand_and_says_so(
 
     out = await kept_count.kept_count(ORG)
 
-    assert (out.count, out.capped) == (10_000, True)
-    # the second shadow is counted to what is left of the cap, and the third not at all
-    assert [(shadow, cap) for shadow, _, cap in reads.counted] == [
-        ("a~derived", 10_000),
-        ("b~derived", 1_000),
-    ]
+    assert out == KeptCount(count=10_000, capped=True, link=f"{ORIGIN}/memories")
+    assert [cap for _, cap in reads.counted] == [10_000]
+
+
+async def test_no_readable_target_counts_zero_without_a_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads = _Reads(monkeypatch, sets={"eng~derived": frozenset({3})}, readable=())
+
+    assert await kept_count.kept_count(ORG) == KeptCount(link=f"{ORIGIN}/memories")
+    assert (reads.scopes, reads.counted) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "short",
+    [
+        {"unverified": ["ops"]},
+        {"shadows_unread": True},
+        {"capped": ["eng~derived"]},
+        {"sets": {"eng~derived": frozenset(range(1, label_scope.SHADOW_IDS_BOUND_MAX + 2))}},
+    ],
+    ids=["grant-unverified", "sets-unread", "shadow-capped", "past-the-item-check"],
+)
+async def test_a_count_that_would_be_short_raises(
+    monkeypatch: pytest.MonkeyPatch, short: dict[str, Any]
+) -> None:
+    """A grant that could not be verified, label sets the scope could not read whole, and
+    more of the person's sets in one shadow than one item check takes: no count."""
+    world: dict[str, Any] = {
+        "sets": {"eng~derived": frozenset({3}), "ops~derived": frozenset({5})},
+        "admitted": {"eng~derived": (3,), "ops~derived": (5,)},
+        "live": {"eng~derived": 1, "ops~derived": 1},
+    }
+    reads = _Reads(monkeypatch, **(world | short))
+
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await kept_count.kept_count(ORG)
+    assert reads.counted == []
+
+
+async def test_a_capped_shadow_holding_none_of_the_sets_leaves_the_count_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3})},
+        admitted={"eng~derived": (3,)},
+        capped=["ops~derived"],
+        live={"eng~derived": 1},
+    )
+
+    assert (await kept_count.kept_count(ORG)).count == 1
 
 
 @pytest.mark.parametrize("narrowed", [False, True])
@@ -235,6 +299,46 @@ async def test_a_count_that_fails_leaves_the_pack_whole_without_one(
     assert (out.partial, out.partial_reason) == (False, "")
 
 
+async def test_the_kept_sets_are_read_once_per_mark_and_refused_past_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept sets are kept until a new label set drops them in this process or
+    moves the org's mark; more of them than one read loads is no answer, as a count of
+    part of them would be short."""
+    found = [{"namespace": "eng~derived", "label_set_id": 3}]
+    reads: list[dict[str, Any]] = []
+
+    class _Client:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            reads.append(params)
+            return found
+
+    monkeypatch.setattr(ch, "get_client", _Client)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(namespace_labels, "SETS_READ_MAX", 2)
+
+    for _ in range(2):
+        assert await namespace_labels.kept_sets(ORG, "ana") == {"eng~derived": frozenset({3})}
+    assert [r["cap"] for r in reads] == [3]
+    # A write in this process that adds a label set drops them at once.
+    namespace_labels.drop_shadow_sets(ORG, "ops~derived")
+    found = [
+        {"namespace": "eng~derived", "label_set_id": 3},
+        {"namespace": "ops~derived", "label_set_id": 4},
+    ]
+    assert await namespace_labels.kept_sets(ORG, "ana") == {
+        "eng~derived": frozenset({3}),
+        "ops~derived": frozenset({4}),
+    }
+    assert len(reads) == 2
+
+    monkeypatch.setattr(grant_cache, "mark", lambda org, kind: 1)
+    found = [{"namespace": "eng~derived", "label_set_id": i} for i in (3, 4, 5)]
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.kept_sets(ORG, "ana")
+    assert len(reads) == 3
+
+
 # --- the statements on clickhouse-local ------------------------------------------------
 
 
@@ -273,12 +377,15 @@ async def test_a_shadows_live_rows_under_the_sets_are_counted_to_the_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only the latest version of a row counts, a tombstoned one and a row of another set,
-    shadow or org do not, and the count stops at its cap."""
+    shadow or org do not, every shadow is counted in one statement, and the count stops at
+    its cap in all."""
     kept = KeptCH(tmp_path, ddl("memory"))
     monkeypatch.setattr(ch, "get_client", lambda: kept)
     monkeypatch.setattr(pg, "enabled", lambda: False)
 
-    async def put(org: str, ns: str, key: str, label: int, version: int, gone: bool = False):
+    async def put(
+        org: str, ns: str, key: str, label: int, version: int, gone: bool = False
+    ) -> None:
         row: dict[str, Any] = {
             "org": org,
             "namespace": ns,
@@ -301,6 +408,12 @@ async def test_a_shadows_live_rows_under_the_sets_are_counted_to_the_cap(
     await put(ORG, "ops~derived", "k5", 3, 1)
     await put("globex", "eng~derived", "k6", 3, 1)
 
-    assert await kept_rows.count_live(ORG, "eng~derived", {3, 4}, cap=100) == 2
-    assert await kept_rows.count_live(ORG, "eng~derived", {3, 4}, cap=1) == 1
-    assert await kept_rows.count_live(ORG, "eng~derived", set(), cap=100) == 0
+    sets = {"eng~derived": {3, 4}, "ops~derived": {3}}
+    assert await kept_rows.count_live(ORG, sets, cap=100) == {"eng~derived": 2, "ops~derived": 1}
+    # a set is counted only in its own shadow
+    assert await kept_rows.count_live(ORG, {"eng~derived": {4}, "ops~derived": {9}}, cap=100) == {
+        "eng~derived": 1
+    }
+    counted = await kept_rows.count_live(ORG, sets, cap=2)
+    assert sum(counted.values()) == 2
+    assert await kept_rows.count_live(ORG, {"eng~derived": set()}, cap=100) == {}

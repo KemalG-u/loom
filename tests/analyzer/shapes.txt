@@ -5392,7 +5392,6 @@ ada29fca2a9f	SELECT count() AS n FROM loom.memory_chunk_vectors WHERE org = {org
 ada309d3af60	SELECT count() AS n FROM loom.entity_vectors FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt16}
 adc2179d80da	DELETE FROM loom.document_link_targets WHERE (org = {org:String} AND lowerUTF8(target_user_id) IN {uids:Array(String)} AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {
 adc4fc6b91ad	SELECT DISTINCT namespace, embedding_model FROM loom.chunk_ivf WHERE org = {org:String} AND (user_id = {uid:String} AND created_at < {before:DateTime} AND cityHash64(namespace, source_uri) NOT IN {f_d
-adca104c1969	SELECT count() AS n FROM ( SELECT ? FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {shadow:String} AND label_set_id IN {sets:Array(UInt64)} AND tombstoned_at IS NULL LIMIT {cap:UInt32
 adccb1d1c55b	SELECT count() AS n FROM loom.memory_embeddings WHERE org = {org:String} AND has(tags, ?) AND hasAny(tags, {src:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), tags), {pairs:Array(Tuple(Strin
 adccb66d8131	SELECT count() AS n FROM loom.memory_user_corrections FINAL WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 adccbe152685	SELECT c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS di
@@ -7869,6 +7868,7 @@ fc8d47731ff8	SELECT DISTINCT target_key FROM loom.document_link_targets PREWHERE
 fc935ceb9622	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 fc98264dff8e	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 fc9e0293aba0	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
+fca66ddc6182	SELECT namespace, count() AS n FROM ( SELECT namespace FROM loom.memory FINAL WHERE org = {org:String} AND namespace IN {shadows:Array(String)} AND (namespace, label_set_id) IN {sets:Array(Tuple(Strin
 fcb76bd55982	SELECT path, scope, symbol_ids, kind, start_line, end_line, content, embedding_model, shingles, uniqExact(path) OVER () AS admitted_files FROM ( SELECT path, scope, symbol_ids, kind, start_line, end_l
 fcd0a51cb2cb	SELECT source_uri, count() AS n FROM loom.label_item_sets WHERE org = {org:String} AND mirror = {ns:String} AND source_uri IN {full:Array(String)} GROUP BY source_uri
 fcd7f3933640	DELETE FROM loom.memory_ivf WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND (cid, band, toString(scope), agent, user_id, session_id, memory_key, version,

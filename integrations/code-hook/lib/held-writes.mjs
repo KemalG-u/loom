@@ -2,9 +2,11 @@
 // whose reason is `derivation_pending` (the record of the run's reads, or the
 // label state of what the write read) or `run_label_unavailable` stored
 // nothing, and the same request passes once that record reads again. A hook
-// write answered so (a capture, a session memory window, a brief) is kept
-// whole in a durable file of its own (lib/durable-state.mjs, kind `held`),
-// with the body and headers it was last sent with, and the flusher
+// write answered so, and not marked `retryable: false`, is kept whole in a
+// durable file of its own (lib/durable-state.mjs, kind `held`): a capture or a
+// brief. (The server marks such an answer to a session memory window, whose op
+// is not idempotent, `retryable: false`, so its turns are read again instead.)
+// It is kept with the body and headers it was last sent with, and the flusher
 // (hooks/loom-flush.mjs) that a later hook starts sends it again unchanged
 // (resendHeld in lib/flush-job.mjs): never rebuilt from the transcript, which
 // would send turns the held write did not hold.
@@ -12,9 +14,10 @@
 // A held write goes again only to the server and token it was sent with (the
 // token kept as a fingerprint, never itself), only while its session reads on
 // the record and unflagged by the session rule, and is dropped seven days after
-// it was held, as the code hook's event files are. A write held by its
-// writer's own reads for a while answers a hint that counts in minutes; the
-// backoff here, from 30 s doubling to an hour, covers it.
+// it was held, as the code hook's event files are. It waits 30 s, doubling to
+// an hour, and never less than the `retry_after_s` the server's answer names:
+// a write held until its writer's own reads leave the token's window names
+// that wait, which can be hours.
 //
 // Imports only node: modules and the state modules the send gate reads.
 
@@ -26,7 +29,7 @@ import { HELD_KEEP_MS, durablePath, readDurable, writeDurable } from "./durable-
 import { hookClient } from "./hook-client.mjs";
 import { sessionView } from "./session-lineage.mjs";
 import { sessionProtection } from "./session-protection.mjs";
-import { removeFile } from "./tmp-state.mjs";
+import { removeFile, touchPrivateFile } from "./tmp-state.mjs";
 
 /** The 503 reasons whose write passes, unchanged, once the record reads again. */
 export const HELD_REASONS = new Set(["derivation_pending", "run_label_unavailable"]);
@@ -43,10 +46,19 @@ export function heldFor(res) {
   return Number(res?.status) === 503 && HELD_REASONS.has(detail?.reason) && detail?.retryable !== false;
 }
 
+/** Whether `res` (a WireResult) refused a write for now: 429, or an answer the
+ *  server marks `retryable: true`, which the same request passes later. */
+export function refusedForNow(res) {
+  return Number(res?.status) === 429 || res?.body?.detail?.retryable === true;
+}
+
 /** How long a held write waits after `attempts` resends the server held again:
- *  30 s doubling, at most an hour. */
-export function heldWaitMs(attempts) {
-  return Math.min(2 ** Math.max(0, attempts) * FIRST_WAIT_MS, LONGEST_WAIT_MS);
+ *  30 s doubling, at most an hour, and never less than the `retry_after_s` of
+ *  the answer `res` that held it, at most HELD_KEEP_MS. */
+export function heldWaitMs(attempts, res = null) {
+  const backoff = Math.min(2 ** Math.max(0, attempts) * FIRST_WAIT_MS, LONGEST_WAIT_MS);
+  const hint = Number(res?.body?.detail?.retry_after_s) * 1000;
+  return Number.isFinite(hint) && hint > backoff ? Math.min(hint, HELD_KEEP_MS) : backoff;
 }
 
 const fingerprint = (token) => crypto.createHash("sha256").update(String(token)).digest("hex").slice(0, 16);
@@ -82,12 +94,13 @@ const isEntry = (v) =>
 
 /** Keep the write `body` of `op` the server held (heldFor) for a resend to
  *  `serverUrl` with `token`, with the `headers` it was sent with, for `session`
- *  ("" for none). False when it was not kept: HELD_MAX writes are held already,
- *  or the file could not be written. */
+ *  ("" for none), after the wait the answer `res` names (heldWaitMs). False when
+ *  it was not kept: HELD_MAX writes are held already, or the file could not be
+ *  written. */
 export function holdWrite(
   op,
   body,
-  { session = "", headers = null, serverUrl, token, now = Date.now(), env = process.env } = {},
+  { session = "", headers = null, res = null, serverUrl, token, now = Date.now(), env = process.env } = {},
 ) {
   if (!op || !body || typeof body !== "object" || !serverUrl || !token) return false;
   if (heldFiles(env).length >= HELD_MAX) return false;
@@ -102,7 +115,7 @@ export function holdWrite(
     token: fingerprint(token),
     attempts: 0,
     held_ms: now,
-    next_ms: now + heldWaitMs(0),
+    next_ms: now + heldWaitMs(0, res),
   });
 }
 
@@ -124,16 +137,19 @@ export function dueHeld({ serverUrl, token, now = Date.now(), env = process.env 
 }
 
 /** Take the held write `file` for one resend: renamed to a claim no other process
- *  lists, which the durable sweep removes an hour later if this one dies before
- *  it settles it. The claim's path, or "" when another process took it first. */
+ *  lists, and touched, since a rename keeps the time of a file last written up to
+ *  an hour ago: the durable sweep removes the claim an hour after it was taken if
+ *  this process dies before it settles it. The claim's path, or "" when another
+ *  process took it first. */
 export function claimHeld(file) {
   const claim = `${file}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.tmp`;
   try {
     fs.renameSync(file, claim);
-    return claim;
   } catch {
     return "";
   }
+  touchPrivateFile(claim);
+  return claim;
 }
 
 /** Settle the claim of held write `file`: `entry` written back for a later

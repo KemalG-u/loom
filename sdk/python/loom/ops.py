@@ -9219,7 +9219,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "working_for": "",
     },
     "conversation.search": {"page": "", "audience": "audience"},
-    "context.pack": {"kept_count": "kept", "audience": "audience"},
+    "context.pack": {"kept_count": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {
         "decision_maker": "",

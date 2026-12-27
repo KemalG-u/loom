@@ -512,7 +512,7 @@ async function main() {
     if (derivationRefusedIn(payload.session_id, op, scope.namespace, citation)) return;
     sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation)
       .then(({ res, sent }) => {
-        if (heldFor(res)) holdWrite(op, sent, { session: payload.session_id || "", serverUrl, token });
+        if (heldFor(res)) holdWrite(op, sent, { session: payload.session_id || "", res, serverUrl, token });
       })
       .catch(() => {});
   };

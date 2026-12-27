@@ -11,7 +11,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { parentRunOf, readRunState, writeRunBegun } from "../lib/run-hook.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -40,6 +42,23 @@ test("a resumed session continues the run its earlier begin answered, where that
   // An id that is not well formed is not sent.
   ended("res-4", "not an id", tmp);
   assert.equal(parentRunOf("res-4", opts), "");
+});
+
+test("a resumed fork continues the run its own earlier begin answered, else its parent's", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-resume-fork-"));
+  const env = { HOME: fs.mkdtempSync(path.join(os.tmpdir(), "loom-resume-fork-home-")) };
+  const opts = { tmp, client: "claude-code", env };
+  const fork = { ...newRecord({ session_id: "fork-1" }, 1, "claude-code"), parent: "par-1" };
+  writeDurable(durablePath("sessions", "fork-1", { env }), fork);
+  writeRunBegun("par-1", "r5a6b7c8", { tmp });
+  // The fork's first begin names its parent's run.
+  assert.equal(parentRunOf("fork-1", opts), "r5a6b7c8");
+  // Its begin was answered another id, which continues the parent's run: its resume names that.
+  ended("fork-1", "r9a8b7c6", tmp);
+  assert.equal(parentRunOf("fork-1", opts), "r9a8b7c6");
+  // A resume that asks the fork's own id opens it again, still under its parent's run.
+  ended("fork-1", "cc-fork-1", tmp);
+  assert.equal(parentRunOf("fork-1", opts), "r5a6b7c8");
 });
 
 test("the resumed session's first prompt begins its run with the earlier run as parent_run", async (t) => {

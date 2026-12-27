@@ -3234,7 +3234,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "context.pack",
-        &[("kept_count", "kept"), ("audience", "audience")],
+        &[("kept_count", ""), ("audience", "audience")],
     ),
     ("cost.summary", &[("measures", ""), ("reply_offset", "")]),
     (

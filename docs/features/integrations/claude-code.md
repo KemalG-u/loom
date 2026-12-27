@@ -637,9 +637,13 @@ and the sessions forked from it read as flagged. A `claude -p` started from its 
 not read that file, so an automatic answer that served per-item content is also withheld
 from its hook.
 
-A forked session's run begins with the run of the session it was made from as
-`parent_run`, so what that run read counts as this run's. Where the server refuses the link
-(a parent run it does not find, or a chain too long), the begin is sent again without it.
+A forked or resumed session's run continues the run before it, so what that run read counts
+as this run's. A resumed session's run, a resumed fork's included, begins with the run its
+earlier begin answered as `parent_run`, where that is another id than the one the begin asks
+for; a resume that asks the same id opens that run again and names none. Otherwise a forked
+session's run begins with the run of the session it was made from. Where the server refuses
+the link (a parent run it does not find, the run itself, or a chain too long), the begin is
+sent again without it.
 
 The server keeps a memory in your own memories alone when it drew on per-item content that
 not every reader of the namespace may see, and names it so on the write's answer
@@ -1948,19 +1952,21 @@ as before, and are labelled from the same run once they read it.
   and the cause: under Claude Code a system message, under Codex a `Tell the user once:`
   line for the agent to pass on, which names Namespace settings → Governance, where a
   namespace admin turns the setting off.
-- **A resumed or forked session.** Its run's begin names as `parent_run` the run of the
-  session it resumes or was made from, so the reads recorded under that run label its
-  writes too while it lasts. A resume that opens its earlier run again, under the same id,
-  names none. A begin the server refuses for that link (404, `parent_is_self`,
-  `parent_chain_too_long`) goes once more without it.
-- **A write held for an unreadable record.** A capture, a memory window or a brief the
-  server answers 503 `derivation_pending` or `run_label_unavailable` stored nothing: what
-  labels it could not be read. The hook keeps it, as it was last sent, in
-  `~/.loom/state/held/`, and the flusher a later Stop starts sends it again unchanged, to
+- **A resumed or forked session.** Its run continues the run before it, so the reads
+  recorded under that run label its writes too while it lasts ([per-item content in
+  automatic reads](#per-item-content-in-automatic-reads)).
+- **A write held for an unreadable record.** A capture or a brief the server answers 503
+  `derivation_pending` or `run_label_unavailable`, and does not mark `retryable: false`,
+  stored nothing: what labels it could not be read. The hook keeps it, as it was last sent,
+  in `~/.loom/state/held/`, and the flusher a later Stop starts sends it again unchanged, to
   the same server with the same token, 30 seconds later and then at doubling waits up to an
-  hour; it is never rebuilt from the transcript. One that lands, is refused or may have been
-  stored is dropped, and so is one held for seven days or whose session went off the record
-  or was flagged by the session rule since. At most 100 are held.
+  hour, never sooner than the answer's `retry_after_s`; it is never rebuilt from the
+  transcript. A resend the server holds again, answers 429 or marks `retryable: true` is
+  kept; one that lands, is refused or may have been stored is dropped, and so is one held
+  for seven days or whose session went off the record or was flagged by the session rule
+  since. At most 100 are held. A memory window is not held: its op is not idempotent, so
+  the server marks such an answer `retryable: false`, and the window's turns are sent again
+  from the transcript at the next Stop, as for any refusal.
 - Before every replica runs the release that labels writes, a write whose label names
   another namespace is answered 503 `rollout_incomplete`: the working-memory note is
   written again at the next Stop that changes it, and the brief and conversation flushers
@@ -1979,14 +1985,17 @@ person's own scope instead, so only they read it ([per-item
 reads](../../architecture/labels.md#per-item-reads-and-attribution)). At session start, the primer's pack also
 counts the person's kept memories that they still read, whoever wrote them, a bot acting
 for them included (`kept_count` on `context.pack`, answered as `kept`). When there are any,
-one line follows the other notices, with the dashboard page that lists them:
+one line follows the other notices, with the dashboard's Memories page, in the namespace that
+holds them when one does:
 
 ```text
 12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev
 ```
 
 The count stops at 10,000, shown as `10,000+`. A memory whose person deleted it, or that
-drew on an item whose access list no longer admits them, is not counted. The line never
+drew on an item whose access list no longer admits them, is not counted. A count that cannot
+be read whole, because a grant or the label state it needs could not be read, prints no line
+rather than a short one. The line never
 goes into the primer, which Claude Code sends as one cached block: a count that changes
 would rewrite it every session. A server a release behind names `kept_count` in
 `ignored_args`, and no line is printed.

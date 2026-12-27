@@ -1104,6 +1104,12 @@ class ShadowSets:
 _shadow_sets: TtlCache[tuple[str, str, int], ShadowSets] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.label_sets", maxsize=20_000
 )
+# The ids of the label sets holding a person's kept entry, by shadow, as `kept_sets` read
+# them, keyed by (org, person) and the org's mark of `SETS`, and dropped with a shadow's
+# sets (`drop_shadow_sets`), as `_shadow_sets` is.
+_kept_sets: TtlCache[tuple[str, str, int], Mapping[str, frozenset[int]]] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.kept_sets", maxsize=20_000
+)
 # not a setting: the label sets one read loads; past it a shadow is capped
 SETS_READ_MAX: Final = 50_000
 # not a setting: how often the line saying a read stopped short is logged again
@@ -1306,8 +1312,10 @@ async def declassifies(auth: AuthInfo) -> bool:
 
 
 def drop_shadow_sets(org: str, shadow: str) -> None:
-    """Forget what this process read of `shadow`'s label sets: a write just added one."""
+    """Forget what this process read of `shadow`'s label sets, and of the org's sets holding
+    a person's kept entry (`kept_sets`): a write just added one."""
     _shadow_sets.pop((org, shadow, grant_cache.mark(org, SETS)))
+    _kept_sets.pop_where(lambda key, _held: key[0] == org)
 
 
 async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]:
@@ -1603,23 +1611,32 @@ async def scope_with_items(
         return LabelScope(targets=names)
 
 
-async def kept_sets(org: str, person: str) -> dict[str, frozenset[int]]:
+async def kept_sets(org: str, person: str) -> Mapping[str, frozenset[int]]:
     """The ids of the org's live label sets whose entries hold `person`'s kept entry
-    (`label_scope.kept_entry`), by shadow: one read of the org's sets (from Postgres under
-    its authority), the first `SETS_READ_MAX` by shadow and id. Whether the request still
-    reads any of them is its scope's to say. Raises what the read raises."""
+    (`label_scope.kept_entry`), by shadow: this process's copy, or one read of the org's
+    sets (from Postgres under its authority). Whether the request still reads any of them
+    is its scope's to say. Raises `LabelStateUnavailable` when the person's sets are more
+    than one read loads (`SETS_READ_MAX`), and what the read raises."""
+    key = (org, person, grant_cache.mark(org, SETS))
+    if (held := _kept_sets.get(key)) is not None:
+        return held
+    generation = _kept_sets.generation
     entry = label_scope.kept_entry(person)
     if pg.enabled():
-        rows = await pg.fetch_rows(_SETS_HOLDING_PG, org, entry, SETS_READ_MAX)
+        rows = await pg.fetch_rows(_SETS_HOLDING_PG, org, entry, SETS_READ_MAX + 1)
     else:
         with ch.query_tag("labels.kept_sets"):
             rows = await ch.get_client().query_all(
-                _SETS_HOLDING_SQL, {"org": org, "entry": entry, "cap": SETS_READ_MAX}
+                _SETS_HOLDING_SQL, {"org": org, "entry": entry, "cap": SETS_READ_MAX + 1}
             )
+    if len(rows) > SETS_READ_MAX:
+        raise LabelStateUnavailable("More label sets hold the kept entry than one read loads.")
     out: dict[str, set[int]] = {}
     for r in rows:
         out.setdefault(str(r["namespace"]), set()).add(set_ids.u64(int(r["label_set_id"])))
-    return {shadow: frozenset(ids) for shadow, ids in out.items()}
+    found = MappingProxyType({shadow: frozenset(ids) for shadow, ids in out.items()})
+    _kept_sets.put(key, found, generation=generation)
+    return found
 
 
 async def _per_item_sets(

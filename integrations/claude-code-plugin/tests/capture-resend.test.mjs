@@ -11,9 +11,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { durablePath, readDurable, sweepDurable, writeDurable } from "../lib/durable-state.mjs";
+import { HELD_KEEP_MS, durablePath, readDurable, sweepDurable, writeDurable } from "../lib/durable-state.mjs";
 import { RESEND_MAX, resendHeld, runFlushJob } from "../lib/flush-job.mjs";
-import { HELD_MAX, dueHeld, heldFor, heldMayGo, heldWaitMs, holdWrite } from "../lib/held-writes.mjs";
+import { HELD_MAX, claimHeld, dueHeld, heldFor, heldMayGo, heldWaitMs, holdWrite } from "../lib/held-writes.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -67,16 +67,23 @@ test("only a 503 for an unreadable record that a resend can pass holds a write",
   assert.equal(heldFor(pending({ reason: "governance_outbox_unavailable" })), false);
   assert.equal(heldFor({ status: 422, body: { detail: { reason: "derivation_pending" } } }), false);
   assert.equal(heldFor({ status: 0, body: null, code: "ECONNREFUSED" }), false);
-  assert.deepEqual([0, 1, 2, 7, 30].map(heldWaitMs), [30_000, 60_000, 120_000, 3_600_000, 3_600_000]);
+  assert.deepEqual(
+    [0, 1, 2, 7, 30].map((n) => heldWaitMs(n)),
+    [30_000, 60_000, 120_000, 3_600_000, 3_600_000],
+  );
+  // Never less than the wait the answer names, at most as long as a write is kept.
+  assert.equal(heldWaitMs(0, pending()), 30_000);
+  assert.equal(heldWaitMs(0, pending({ retry_after_s: 7200 })), 7_200_000);
+  assert.equal(heldWaitMs(1, pending({ retry_after_s: 30 * 24 * 3600 })), HELD_KEEP_MS);
 });
 
-test("a window the server holds is kept as it was sent and its cursor is not rolled back", async () => {
+test("a post the server holds is kept as it was sent and its cursor is not rolled back", async () => {
   const cursor = new Map([["/c", "40"]]);
   const io = { read: (p) => cursor.get(p) ?? "", write: (p, n) => cursor.set(p, String(n)) };
   const held = [];
-  const body = { org: "acme", namespace: "dev", messages: [{ role: "user", content: "hi" }], extra_tags: [] };
+  const body = { org: "acme", namespace: "dev", key: "auto/web/main", text: "Goal: ship the parser." };
   const job = {
-    posts: [{ op: "memory.set_from_messages", body, headers: { "x-loom-repo": "r" } }],
+    posts: [{ op: "session.brief_save", body, headers: { "x-loom-repo": "r" } }],
     cursorPath: "/c",
     advanceTo: 40,
     rollbackTo: 10,
@@ -88,9 +95,12 @@ test("a window the server holds is kept as it was sent and its cursor is not rol
     hold: (...args) => (held.push(args), true),
   });
   assert.deepEqual(out.outcomes, ["refused"]);
-  assert.deepEqual(held, [["memory.set_from_messages", body, { "x-loom-repo": "r" }, "s1"]]);
+  assert.deepEqual(held, [
+    ["session.brief_save", body, { headers: { "x-loom-repo": "r" }, session: "s1", res: pending() }],
+  ]);
   assert.equal(cursor.get("/c"), "40", "the next window starts after the held one");
-  // A hold that could not be kept rolls back as any refusal does, and so does a 503 no resend passes.
+  // A hold that could not be kept rolls back as any refusal does, and so does a 503 no resend
+  // passes, as the server answers a memory window, whose op is not idempotent.
   for (const [answer, hold] of [
     [pending(), () => false],
     [pending({ retryable: false }), () => true],
@@ -146,6 +156,63 @@ test("a resend that never reached the server keeps the write, and one that may h
   holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env });
   const refused = async () => ({ status: 422, body: { detail: { code: "VALIDATION_FAILED" } } });
   assert.deepEqual(await resendHeld(refused, opts), { sent: 0, held: 0, dropped: 1 });
+});
+
+test("a resend refused for now keeps the write, and a final refusal drops it", async () => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env, mayGo: () => true };
+  const busy = { status: 429, body: { detail: { code: "RATE_LIMITED", retry_after_s: 2 } } };
+  const down = pending({ reason: "backend_unavailable", retry_after_s: 600 });
+  for (const answer of [busy, down]) {
+    for (const name of heldFiles(env)) fs.rmSync(path.join(heldDir(env), name));
+    holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env });
+    const before = Date.now();
+    assert.deepEqual(await resendHeld(async () => answer, { ...opts, now: before + 31_000 }), {
+      sent: 0,
+      held: 1,
+      dropped: 0,
+    });
+    const [kept] = entries(env);
+    assert.equal(kept.attempts, 1);
+    assert.ok(kept.next_ms - before >= heldWaitMs(1, answer), answer);
+  }
+  // A refusal no resend passes, and a write that may have been stored, are dropped.
+  for (const answer of [
+    pending({ reason: "backend_unavailable", retryable: false }),
+    pending({ reason: "backend_unavailable", outcome_unknown: true }),
+  ]) {
+    for (const name of heldFiles(env)) fs.rmSync(path.join(heldDir(env), name));
+    holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env });
+    const counts = await resendHeld(async () => answer, { ...opts, now: Date.now() + 31_000 });
+    assert.deepEqual([counts, heldFiles(env)], [{ sent: 0, held: 0, dropped: 1 }, []]);
+  }
+});
+
+test("a held write waits as long as the answer that held it says", () => {
+  const { env } = home();
+  const now = 1_000_000;
+  holdWrite("observe.record", OBSERVATION, {
+    serverUrl: SERVER,
+    token: TOKEN,
+    env,
+    now,
+    res: pending({ retry_after_s: 7200 }),
+  });
+  assert.equal(entries(env)[0].next_ms, now + 7_200_000);
+  assert.deepEqual(dueHeld({ serverUrl: SERVER, token: TOKEN, now: now + 3_600_000, env }), []);
+});
+
+test("a claimed held write is touched, so the sweep leaves it for an hour", () => {
+  const { env } = home();
+  holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env });
+  const [name] = heldFiles(env);
+  const file = path.join(heldDir(env), name);
+  const old = (Date.now() - 2 * 3600 * 1000) / 1000;
+  fs.utimesSync(file, old, old);
+  const claim = claimHeld(file);
+  assert.ok(claim && fs.statSync(claim).mtimeMs > Date.now() - 60_000);
+  sweepDurable({ env, limit: HELD_MAX });
+  assert.ok(fs.existsSync(claim), "a live claim is not swept");
 });
 
 test("two flushers never send one held write twice, and one run sends at most RESEND_MAX", async () => {

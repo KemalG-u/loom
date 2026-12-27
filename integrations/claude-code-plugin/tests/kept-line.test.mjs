@@ -55,9 +55,9 @@ test("the line follows the other notices, and the primer is the same with it or 
   assert.equal(JSON.parse(startOutputWithKept(primer, "", line, { systemMessage: true })).systemMessage, line);
   // No line: the output as it was.
   assert.equal(startOutputWithKept(primer, "", "", { systemMessage: true }), sessionStartOutput(primer));
-  // A host that shows no notice reads it as the last line, after the primer.
-  assert.equal(startOutputWithKept(primer, "", line), `${primer}${line}\n`);
-  assert.equal(startOutputWithKept("", "", line), `${line}\n`);
+  // A host that shows no notice reads it as the last line, after the primer, for the agent to pass on.
+  assert.equal(startOutputWithKept(primer, "", line), `${primer}Tell the user once: ${line}\n`);
+  assert.equal(startOutputWithKept("", "", line), `Tell the user once: ${line}\n`);
 });
 
 /** A fake Loom whose context.pack answers `answer.kept` beside a fixed primer, null
@@ -158,9 +158,9 @@ test("the session start asks for the count and says it in the notice, leaving th
   }
 });
 
-test("a host that shows no notice prints the line last, after the primer", async (t) => {
+test("a host that shows no notice prints the line last, after the primer, for the agent to pass on", async (t) => {
   const { out } = await home(t)({ count: 12, capped: false, link: LINK }, { client: "codex", env: {} });
   const lines = out.trimEnd().split("\n");
-  assert.equal(lines.at(-1), keptLine({ count: 12, link: LINK }));
+  assert.equal(lines.at(-1), `Tell the user once: ${keptLine({ count: 12, link: LINK })}`);
   assert.ok(out.indexOf("Deploys go out on Tuesdays.") < out.indexOf(SAID));
 });
