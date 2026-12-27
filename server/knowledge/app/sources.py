@@ -3385,7 +3385,7 @@ async def _add_shared(
         kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
-        created_by=acting_subject(),
+        created_by=acting_subject(input.org),
         access=domain.MIRRORED_ACCESS if mirrored else domain.NAMESPACE_ACCESS,
         tier=tier,
         tier_override=tier_override,

@@ -38,8 +38,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.principals import actor_for
 from server.knowledge.domain.item_links import agent_asserter, person_asserter
-from server.memory.domain.trust import actor_for
 from server.transport import lean_results
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores
