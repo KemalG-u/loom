@@ -1003,9 +1003,11 @@ def counts_items() -> bool:
     return _counting_items.get()
 
 
-# The item rows one request loads, and so the items it checks: a set counts its
+# The item rows one request's reads load, and so the items they check: a set counts its
 # `item_count` once. Past it the request's remaining per-item label sets are refused, and
-# a refused set marks the request's per-item count incomplete (`left_out: null`).
+# a refused set marks the request's per-item count incomplete (`left_out: null`). A count
+# read in a memo apart (`namespace_labels.items_memo_apart`) has a bound of its own beside
+# them.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
@@ -1543,6 +1545,26 @@ def _held_while_unread(scope: LabelScope, removed: Collection[str]) -> bool:
     return not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
 
 
+def shadow_removals_and(
+    scope: LabelScope, shadows: Iterable[str], params: dict[str, Any], *, prefix: str = "lr"
+) -> str:
+    """`removals_and` for a read of several shadows of `scope`'s targets in one statement,
+    which tells their rows apart by `namespace`: it leaves out each shadow's rows that
+    carry a removal entry of its target the request does not hold, and while the removals
+    are unread, as `removals_and` does, every row that carries one it does not hold."""
+    terms = []
+    for i, shadow in enumerate(sorted(set(shadows))):
+        if entries := scope.unheld.get(naming.target_of(shadow)):
+            params[f"{prefix}_s{i}"], params[f"{prefix}_u{i}"] = shadow, list(entries)
+            terms.append(
+                f"NOT (namespace = {{{prefix}_s{i}:String}}"
+                f" AND hasAny(reach_removed, {{{prefix}_u{i}:Array(String)}}))"
+            )
+    if scope.summary_unread:
+        terms.append(_unread_sql(scope, params, "", prefix))
+    return "".join(f" AND {t}" for t in terms)
+
+
 def _unread_sql(scope: LabelScope, params: dict[str, Any], a: str, prefix: str) -> str:
     """While the removals are unread, a row is kept only when every entry it carries is
     one the request holds (`allowed`)."""
@@ -1868,15 +1890,39 @@ def pg_namespaces(
             )
         condition = " OR ".join(alternatives)
     if scope.summary_unread:
-        unread = f"coalesce({count}, 0) = 0"
-        if scope.allowed:
-            unread = (
-                f"({unread} OR NOT EXISTS (SELECT 1 FROM {elements}"
-                f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
-                f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
-            )
-        condition = f"({condition}) AND {unread}"
+        condition = f"({condition}) AND {_pg_unread(scope, bind, count, elements)}"
     return f"({condition})"
+
+
+def pg_shadow_removals_and(
+    scope: LabelScope, shadows: Iterable[str], bind: Callable[[Any], str]
+) -> str:
+    """`shadow_removals_and` for Postgres, over heads whose label fields sit in the `jsonb`
+    column `row`: `bind` binds each value and returns its placeholder."""
+    removed = "(row->'reach_removed')"
+    terms = [
+        f"NOT (namespace = {bind(shadow)}::text"
+        f" AND coalesce({removed} ?| {bind(list(entries))}::text[], false))"
+        for shadow in sorted(set(shadows))
+        if (entries := scope.unheld.get(naming.target_of(shadow)))
+    ]
+    if scope.summary_unread:
+        count, elements = f"jsonb_array_length({removed})", f"jsonb_array_elements_text({removed})"
+        terms.append(_pg_unread(scope, bind, count, elements))
+    return "".join(f" AND {t}" for t in terms)
+
+
+def _pg_unread(scope: LabelScope, bind: Callable[[Any], str], count: str, elements: str) -> str:
+    """`_unread_sql` for Postgres, over a row's removal entries as their `count` and their
+    `elements`."""
+    unread = f"coalesce({count}, 0) = 0"
+    if scope.allowed:
+        unread = (
+            f"({unread} OR NOT EXISTS (SELECT 1 FROM {elements}"
+            f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
+            f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
+        )
+    return unread
 
 
 def pg_key(

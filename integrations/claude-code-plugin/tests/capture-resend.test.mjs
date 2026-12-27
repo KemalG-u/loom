@@ -30,8 +30,17 @@ import { flagSession } from "../lib/session-protection.mjs";
 import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
-const CAPTURE = fileURLToPath(new URL("../hooks/loom-capture.mjs", import.meta.url));
-const FLUSHER = fileURLToPath(new URL("../hooks/loom-flush.mjs", import.meta.url));
+// Each plugin's copy of the hooks, run as its host starts them: the client is the
+// script's last argument, and a Codex shell call's command is an argv array.
+const HOSTS = [
+  { client: "claude-code", plugin: "..", tool: { tool_name: "Bash", tool_input: { command: "make test" } } },
+  {
+    client: "codex",
+    plugin: "../../codex-plugin",
+    tool: { tool_name: "shell", tool_input: { command: ["make", "test"] } },
+  },
+];
+const hook = (plugin, name) => fileURLToPath(new URL(`${plugin}/hooks/${name}`, import.meta.url));
 const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
 const SERVER = "https://loom.example.com";
 
@@ -437,47 +446,50 @@ const until = async (cond) => {
   return cond();
 };
 
-test("an observation the server holds is kept with its hook call, and the next flusher sends it again unchanged", async (t) => {
-  const { dir, env: homeEnv } = home();
-  let holding = true;
-  const loom = await fakeLoom((op) => (op === "observe.record" && holding ? pending() : OK));
-  t.after(() => {
-    loom.srv.closeAllConnections();
-    loom.srv.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  const env = hostEnv({
-    PATH: process.env.PATH,
-    HOME: dir,
-    TMPDIR: dir,
-    LOOM_BASE_URL: loom.url,
-    LOOM_API_KEY: TOKEN,
-    LOOM_MODE: "memory",
-  });
-  const call = { session_id: "s1", tool_name: "Bash", tool_input: { command: "make test" }, tool_response: "ok" };
-  await run(CAPTURE, ["PostToolUse"], env, JSON.stringify({ hook_event_name: "PostToolUse", cwd: dir, ...call }));
-  const observed = () => loom.seen.filter((s) => s.op === "observe.record");
-  assert.ok(await until(() => entries(homeEnv).length === 1), "the held observation is kept");
-  const [entry] = entries(homeEnv);
-  // What the transport adds to an automatic call is added again when it goes again.
-  const { include_per_item: _added, ...wire } = observed()[0].body;
-  assert.deepEqual([entry.op, entry.body, entry.session], ["observe.record", wire, "s1"]);
-  const hookCall = {
-    "x-loom-hook-name": "loom-capture",
-    "x-loom-conversation-id": "s1",
-    "x-loom-hook-event": "PostToolUse",
-  };
-  for (const [name, value] of Object.entries(hookCall)) assert.equal(entry.headers[name], value, name);
+for (const { client, plugin, tool } of HOSTS) {
+  test(`${client}: an observation the server holds is kept with its hook call, and the next flusher sends it again unchanged`, async (t) => {
+    const { dir, env: homeEnv } = home();
+    let holding = true;
+    const loom = await fakeLoom((op) => (op === "observe.record" && holding ? pending() : OK));
+    t.after(() => {
+      loom.srv.closeAllConnections();
+      loom.srv.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const env = hostEnv({
+      PATH: process.env.PATH,
+      HOME: dir,
+      TMPDIR: dir,
+      LOOM_BASE_URL: loom.url,
+      LOOM_API_KEY: TOKEN,
+      LOOM_MODE: "memory",
+    });
+    const call = { session_id: "s1", ...tool, tool_response: "ok" };
+    const payload = JSON.stringify({ hook_event_name: "PostToolUse", cwd: dir, ...call });
+    await run(hook(plugin, "loom-capture.mjs"), ["PostToolUse", client], env, payload);
+    const observed = () => loom.seen.filter((s) => s.op === "observe.record");
+    assert.ok(await until(() => entries(homeEnv).length === 1), "the held observation is kept");
+    const [entry] = entries(homeEnv);
+    // What the transport adds to an automatic call is added again when it goes again.
+    const { include_per_item: _added, ...wire } = observed()[0].body;
+    assert.deepEqual([entry.op, entry.body, entry.session, entry.client], ["observe.record", wire, "s1", client]);
+    const hookCall = {
+      "x-loom-hook-name": "loom-capture",
+      "x-loom-conversation-id": "s1",
+      "x-loom-hook-event": "PostToolUse",
+    };
+    for (const [name, value] of Object.entries(hookCall)) assert.equal(entry.headers[name], value, name);
 
-  // Due now, and the server reads the record again: the flusher sends it as it was held.
-  writeDurable(path.join(heldDir(homeEnv), heldFiles(homeEnv)[0]), { ...entry, next_ms: 0 });
-  holding = false;
-  const job = path.join(dir, "loom-flush-1700000000000-1.json");
-  fs.writeFileSync(job, JSON.stringify({ held: true }), { mode: 0o600 });
-  await run(FLUSHER, [job], env);
-  assert.equal(observed().length, 2);
-  assert.deepEqual(observed()[1].body, observed()[0].body);
-  // It reads as the hook call that made it, not as the flusher.
-  for (const [name, value] of Object.entries(hookCall)) assert.equal(observed()[1].headers[name], value, name);
-  assert.deepEqual(heldFiles(homeEnv), []);
-});
+    // Due now, and the server reads the record again: the flusher sends it as it was held.
+    writeDurable(path.join(heldDir(homeEnv), heldFiles(homeEnv)[0]), { ...entry, next_ms: 0 });
+    holding = false;
+    const job = path.join(dir, "loom-flush-1700000000000-1.json");
+    fs.writeFileSync(job, JSON.stringify({ held: true }), { mode: 0o600 });
+    await run(hook(plugin, "loom-flush.mjs"), [job], { ...env, LOOM_CLIENT: client });
+    assert.equal(observed().length, 2);
+    assert.deepEqual(observed()[1].body, observed()[0].body);
+    // It reads as the hook call that made it, not as the flusher.
+    for (const [name, value] of Object.entries(hookCall)) assert.equal(observed()[1].headers[name], value, name);
+    assert.deepEqual(heldFiles(homeEnv), []);
+  });
+}

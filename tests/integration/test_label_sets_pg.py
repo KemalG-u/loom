@@ -35,7 +35,7 @@ from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
 from server.memory.app import label_state_boot, labels, run_reads
 from server.memory.domain.labels import Claims, LabelSet, principal_of
-from server.memory.store import kept_rows, label_sets_pg, pg_memory, run_reads_pg
+from server.memory.store import label_sets_pg, pg_memory, reads, run_reads_pg
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
@@ -152,9 +152,17 @@ async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
 
 
 async def _kept_head(
-    admin: Any, org: str, shadow: str, key: str, label_set_id: int, *, gone: bool
+    admin: Any,
+    org: str,
+    shadow: str,
+    key: str,
+    label_set_id: int,
+    *,
+    gone: bool,
+    removed: list[str] | None = None,
 ) -> None:
-    """A head of `shadow` stored under `label_set_id`, tombstoned when `gone`."""
+    """A head of `shadow` stored under `label_set_id`, tombstoned when `gone`, carrying the
+    removal entries `removed`."""
     memory_id = uuid.uuid4()
     row = {
         "org": org,
@@ -167,6 +175,7 @@ async def _kept_head(
         "value": "v",
         "version": 1,
         "label_set_id": label_set_id,
+        "reach_removed": removed or [],
         "content_sha256": "c" * 64,
         "tombstoned_at": datetime(2026, 1, 2, tzinfo=UTC) if gone else None,
     }
@@ -189,8 +198,9 @@ async def test_the_kept_count_finds_the_persons_sets_and_counts_their_live_heads
     """The kept count's statements under the Postgres authority: a live set of any shadow
     whose entries hold the person's kept entry, its id past the signed range read back
     unsigned (`namespace_labels.kept_sets`), and the live heads under those sets, counted
-    per shadow and stopping at the cap (`kept_rows.count_live`). A removed set, another
-    person's, a tombstoned head and a head under another set count none."""
+    per shadow and stopping at the cap (`reads.set_row_counts`). A removed set, another
+    person's, a tombstoned head, a head under another set and one that carries a removal
+    entry the request does not hold count none."""
     mine, theirs = label_scope.kept_entry("p1"), label_scope.kept_entry("p2")
     big = 2**63 + 5
     async with _authority(monkeypatch) as admin:
@@ -220,8 +230,17 @@ async def test_the_kept_count_finds_the_persons_sets_and_counts_their_live_heads
         ):
             await _kept_head(admin, org, shadow, key, set_id, gone=gone)
         sets = {"c~derived": {11}, "d~derived": {big}}
-        assert await kept_rows.count_live(org, sets, cap=100) == {"c~derived": 2, "d~derived": 1}
-        assert sum((await kept_rows.count_live(org, sets, cap=2)).values()) == 2
+        every = label_scope.LabelScope(targets=("c", "d"))
+
+        async def count(label: label_scope.LabelScope, cap: int = 100) -> dict[str, int]:
+            return await reads.set_row_counts(org, sets, label=label, cap=cap)
+
+        assert await count(every) == {"c~derived": 2, "d~derived": 1}
+        assert sum((await count(every, cap=2)).values()) == 2
+        lapsed = label_scope.LabelScope(targets=("c", "d"), unheld={"c": ("r1#0:everyone",)})
+        await _kept_head(admin, org, "c~derived", "k7", 11, gone=False, removed=["r1#0:everyone"])
+        assert await count(every) == {"c~derived": 3, "d~derived": 1}
+        assert await count(lapsed) == {"c~derived": 2, "d~derived": 1}
 
 
 async def test_an_entry_a_count_cleared_is_live_again_after_the_next_write(

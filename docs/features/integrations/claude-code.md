@@ -1995,14 +1995,14 @@ holds them when one does:
 12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev
 ```
 
-The count stops at 10,000, shown as `10,000+`. A memory whose person deleted it, or that
-drew on an item whose access list no longer admits them, is not counted. A count that cannot
-be read whole, because a grant, the label state or an item's access list it needs could not
-be read, prints no line rather than a short one, and so does a count not done when the
-primer's other reads are. The line never
-goes into the primer, which Claude Code sends as one cached block: a count that changes
-would rewrite it every session. A server a release behind names `kept_count` in
-`ignored_args`, and no line is printed.
+The count stops at 10,000, shown as `10,000+`. A memory whose person deleted it, that drew
+on an item whose access list no longer admits them, or that a [lapsed
+removal](../../architecture/labels.md#lapsed-removals) hides from them, is not counted. A
+count that cannot be read whole, because a grant, the label state or an item's access list
+it needs could not be read, prints no line rather than a short one. The line never goes into
+the primer, which Claude Code sends as one cached block: a count that changes would rewrite
+it every session. A server a release behind names `kept_count` in `ignored_args`, and no
+line is printed.
 
 ### Needs attention at session start
 

@@ -7,10 +7,11 @@ stored in a shadow under a label set that holds the person's kept entry
 count finds those label sets (`namespace_labels.kept_sets`), keeps the ones the request's
 scope over their targets still admits, each item's list checked as a read checks it, in the
 targets the caller reads, and counts the shadows' live rows under them in one statement,
-stopping at `KEPT_COUNT_MAX`. A person no list admits any more counts none of its rows; a
-kept row its person deleted is no longer live. The scope loads and checks the sets' items
-in a memo of its own (`namespace_labels.items_memo_apart`), so the count neither spends
-the item rows the request's other reads load nor depends on how many they loaded first.
+less those the scope's removal entries leave out, stopping at `KEPT_COUNT_MAX`. A person no
+list admits any more counts none of its rows; a kept row its person deleted is no longer
+live. The scope loads and checks the sets' items in a memo of its own
+(`namespace_labels.items_memo_apart`), so the count neither spends the item rows the
+request's other reads load nor depends on how many they loaded first.
 
 A count short of what the person reads is never answered: where a target's grant could not
 be verified, the scope could not read its shadows' label sets whole (`shadows_unread`,
@@ -20,23 +21,25 @@ person's sets than one item check takes (`label_scope.SHADOW_IDS_BOUND_MAX`), th
 raises and the pack answers no `kept`.
 
 The count serves no row: none of what its scope lets in is noted as served, so the run's
-record of the request's reads takes none of it, and the count names no item and no row. A
-request read for an audience counts none, since a kept row is read by its person alone.
+record of the request's reads takes none of it, its item checks mark no mirrored read
+(`per_item_scope.checking_rows`), and the count names no item and no row. A request read for
+an audience counts none, since a kept row is read by its person alone.
 """
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Collection
 from typing import Final
 from urllib.parse import urlencode
 
 from server.auth import authz, namespace_labels, reach
 from server.core import label_scope, naming, per_item_scope, request_work
+from server.core.background import bounded_gather
+from server.knowledge.app import item_check
 from server.knowledge.app.drafts import dashboard_origin
 from server.memory.api.models_context import KeptCount
 from server.memory.app import labels
-from server.memory.store import kept_rows
+from server.memory.store import reads
 
 # not a setting: the session-start line names at most this many, as "10,000+"
 KEPT_COUNT_MAX: Final = 10_000
@@ -60,11 +63,13 @@ async def kept_count(org: str) -> KeptCount:
     checked = frozenset((shadow, i) for shadow, ids in sets.items() for i in ids)
     with (
         request_work.uncollected(),
-        per_item_scope.checking_rows(checked),
+        per_item_scope.checking_rows(checked, serves=False),
         namespace_labels.items_memo_apart(),
     ):
         targets = sorted({naming.target_of(shadow) for shadow in sets})
-        reached = await asyncio.gather(*(authz.row_reach(org, t) for t in targets))
+        reached = await bounded_gather(
+            item_check.REACH_CHECKS_AT_ONCE, (authz.row_reach(org, t) for t in targets)
+        )
         if None in reached:
             raise namespace_labels.LabelStateUnavailable(_SHORT)
         readable = [t for t, ok in zip(targets, reached, strict=True) if ok]
@@ -74,7 +79,7 @@ async def kept_count(org: str) -> KeptCount:
     if scope.shadows_unread or scope.items_unchecked or not scope.capped.isdisjoint(sets):
         raise namespace_labels.LabelStateUnavailable(_SHORT)
     admitted = {s: ids.intersection(scope.shadows.get(s, ())) for s, ids in sets.items()}
-    counted = await kept_rows.count_live(org, admitted, cap=KEPT_COUNT_MAX)
+    counted = await reads.set_row_counts(org, admitted, label=scope, cap=KEPT_COUNT_MAX)
     count = sum(counted.values())
     homes = {naming.target_of(shadow) for shadow in counted}
     return KeptCount(count=count, capped=count >= KEPT_COUNT_MAX, link=_link(homes))

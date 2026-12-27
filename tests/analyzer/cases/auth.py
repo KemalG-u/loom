@@ -134,12 +134,16 @@ async def _label_facts(ch: RecordingCH, _c: dict[str, Any]) -> None:
 
 async def _kept_count(ch: RecordingCH, _c: dict[str, Any]) -> None:
     """The kept count's reads: the org's live label sets that hold a person's kept entry,
-    and the live rows of some shadows under some of them, to a cap."""
+    and the live rows of some shadows under some of them, less those a removal entry the
+    request does not hold leaves out, to a cap."""
     from server.auth import namespace_labels
-    from server.memory.store import kept_rows
+    from server.core.label_scope import LabelScope
+    from server.memory.store import reads
 
     await namespace_labels.kept_sets(ORG, "ana")
-    await kept_rows.count_live(ORG, {f"{NS}~derived": {3, 4}, "n2~derived": {5}}, cap=10_000)
+    label = LabelScope(targets=(NS, "n2"), unheld={NS: ("team#0:everyone",)})
+    sets = {f"{NS}~derived": {3, 4}, "n2~derived": {5}}
+    await reads.set_row_counts(ORG, sets, label=label, cap=10_000)
 
 
 async def _public_clients(ch: RecordingCH, _c: dict[str, Any]) -> None:
