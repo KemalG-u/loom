@@ -1,12 +1,19 @@
-"""A coding plugin's write held while what labels it cannot be read, played by the plugin's
-own flusher (`integrations/claude-code-plugin/hooks/loom-flush.mjs`) against this process's
-server over HTTP (`per_item_writes`), through a loopback port that hands each request to it.
+"""A coding plugin's hooks against this process's server over HTTP (`per_item_writes`),
+through a loopback port that hands each request to it: its writes held while what labels
+them cannot be read, and the run of a resumed session.
 
 x read the copy `P`, whose list leaves out r, a reader of `eng`. While the item set of x's
 write cannot be stored, the server answers the flusher's `memory.set` 503
 `derivation_pending` and stores nothing: the flusher keeps the write whole in its durable
 state. Once the set can be stored, the next flusher sends it again unchanged and it lands as
-any write drawn from that read does: kept in x's own scope.
+any write drawn from that read does: kept in x's own scope. A capture the server refuses
+503 `derivation_pending` is kept by the capture hook with the headers of its hook call, and
+the next flusher lands it unchanged under them.
+
+A session whose earlier run, answered under another id than the session's own, read `P`
+is resumed: the run hook's first `run.begin` names that run as `parent_run`, the server
+links it, and x's write under the resumed run is kept in x's own scope, where a write under
+a run that continues none is stored for every reader of `eng`.
 
 Runs against this process's ClickHouse (LOOM_CH_*), with node on PATH.
 """
@@ -15,10 +22,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import shutil
 import socket
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -27,12 +36,15 @@ import httpx
 import pytest
 import uvicorn
 
+from server.core.errors import DerivationPendingError
+from server.memory.app import observe, run_reads
 from server.memory.store import label_item_sets
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
     SHADOW,
     Writes,
+    X,
     kept_entries,
     labelled_reads,
     per_item,
@@ -43,16 +55,20 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
 pytestmark = pytest.mark.asyncio
 
 ROOT = Path(__file__).resolve().parents[2]
-FLUSHER = ROOT / "integrations/claude-code-plugin/hooks/loom-flush.mjs"
+HOOKS = ROOT / "integrations/claude-code-plugin/hooks"
+FLUSHER = HOOKS / "loom-flush.mjs"
 TEXT = "The list price rises four percent next quarter."
 # The request headers the in-process client sets itself.
 _OWN_HEADERS = {b"host", b"content-length", b"transfer-encoding"}
 
 
 @contextlib.asynccontextmanager
-async def _forwarding(http: httpx.AsyncClient) -> AsyncIterator[str]:
+async def _forwarding(
+    http: httpx.AsyncClient, seen: list[dict[str, Any]] | None = None
+) -> AsyncIterator[str]:
     """The base URL of a loopback port that hands each request to `http`, the in-process
-    server's client, for a client that is another process."""
+    server's client, for a client that is another process; each request's path, body and
+    answer go to `seen`."""
 
     async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -66,6 +82,8 @@ async def _forwarding(http: httpx.AsyncClient) -> AsyncIterator[str]:
         query = scope["query_string"].decode()
         url = scope["path"] + (f"?{query}" if query else "")
         r = await http.request(scope["method"], url, content=body, headers=headers)
+        if seen is not None:
+            seen.append({"path": scope["path"], "body": body, "answer": r.content})
         kind = r.headers.get("content-type", "application/json").encode()
         await send(
             {
@@ -97,10 +115,9 @@ def _private(path: Path, value: Any) -> None:
         json.dump(value, f)
 
 
-async def _flush(home: Path, url: str, token: str, job: dict[str, Any]) -> None:
-    """One flusher run of `job`, in `home`, against `url` with `token`."""
-    path = home / "loom-flush-1700000000000-1.json"
-    _private(path, job)
+async def _node(home: Path, url: str, token: str, *args: str, stdin: bytes = b"") -> None:
+    """One run of the hook script and arguments `args`, in `home`, against `url` with
+    `token`, given `stdin`."""
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(home),
@@ -108,12 +125,27 @@ async def _flush(home: Path, url: str, token: str, job: dict[str, Any]) -> None:
         "LOOM_BASE_URL": url,
         "LOOM_API_KEY": token,
         "LOOM_MODE": "memory",
+        "LOOM_NAMESPACE": ENG,
     }
     proc = await asyncio.create_subprocess_exec(
-        "node", str(FLUSHER), str(path), env=env, cwd=home, stdin=asyncio.subprocess.DEVNULL
+        "node", *args, env=env, cwd=home, stdin=asyncio.subprocess.PIPE
     )
     async with asyncio.timeout(60):
-        await proc.wait()
+        await proc.communicate(stdin)
+
+
+async def _flush(home: Path, url: str, token: str, job: dict[str, Any]) -> None:
+    """One flusher run of `job`, in `home`, against `url` with `token`."""
+    path = home / "loom-flush-1700000000000-1.json"
+    _private(path, job)
+    await _node(home, url, token, str(FLUSHER), str(path))
+
+
+async def _hook(home: Path, url: str, token: str, script: str, payload: dict[str, Any]) -> None:
+    """One run of hook `script` for the event `payload` names, as Claude Code starts it."""
+    event = str(payload["hook_event_name"])
+    hook = str(HOOKS / script)
+    await _node(home, url, token, hook, event, "claude-code", stdin=json.dumps(payload).encode())
 
 
 def _held(home: Path) -> list[Path]:
@@ -165,3 +197,121 @@ async def test_a_write_held_for_an_unreadable_record_is_sent_again_and_lands_kep
     (head,) = await writes.heads("held-note")
     assert (head["namespace"], head["user_id"], head["value"]) == (SHADOW, "x", TEXT), head
     assert kept_entries(head["entries"]) == ["user:x#kept"], head
+
+
+def _requests(seen: list[dict[str, Any]], op: str) -> list[dict[str, Any]]:
+    """The requests to `op` among `seen`, with their bodies and answers parsed."""
+    return [
+        {"body": json.loads(r["body"] or b"{}"), "answer": json.loads(r["answer"] or b"{}")}
+        for r in seen
+        if r["path"] == f"/v1/{op}"
+    ]
+
+
+async def test_a_capture_held_for_an_unreadable_record_lands_unchanged_under_its_hook_call(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The capture hook's `observe.record`, refused with the error a label read that fails
+    raises, is kept with its hook call's headers; the next flusher sends it unchanged, and
+    the observation is stored under the session that made it."""
+    if not shutil.which("node"):
+        pytest.skip("the hooks need node on PATH")
+    w = writes.w
+    store = observe.insert_memory_versions
+    holding = True
+
+    async def insert(*args: Any, **kwargs: Any) -> Any:
+        if holding:
+            raise DerivationPendingError("the record of the session's reads cannot be read")
+        return await store(*args, **kwargs)
+
+    monkeypatch.setattr(observe, "insert_memory_versions", insert)
+    session = f"s{uuid.uuid4().hex[:8]}"
+    call = {
+        "hook_event_name": "PostToolUse",
+        "session_id": session,
+        "tool_name": "Bash",
+        "tool_input": {"command": "make test"},
+        "tool_response": "ok",
+        "cwd": str(tmp_path),
+    }
+    token = w.tokens["xw"]
+    seen: list[dict[str, Any]] = []
+
+    async with _forwarding(w.http, seen) as url:
+        await _hook(tmp_path, url, token, "loom-capture.mjs", call)
+        [held] = _held(tmp_path)
+        entry = json.loads(held.read_text())
+        [sent] = _requests(seen, "observe.record")
+        assert (entry["op"], entry["session"], entry["body"]) == (
+            "observe.record",
+            session,
+            {k: v for k, v in sent["body"].items() if k != "include_per_item"},
+        ), entry
+        assert entry["headers"]["x-loom-conversation-id"] == session, entry
+        assert entry["headers"]["x-loom-hook-name"] == "loom-capture", entry
+
+        holding = False
+        _private(held, {**entry, "next_ms": 0})
+        await _flush(tmp_path, url, token, {"held": True})
+
+    assert _held(tmp_path) == []
+    [_, again] = _requests(seen, "observe.record")
+    assert again["body"] == sent["body"], again
+    rows = await w.store.query_all(
+        "SELECT session_id FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND startsWith(memory_key, {key:String}) AND tombstoned_at IS NULL"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": w.org, "ns": ENG, "key": f"obs:{session}:"},
+    )
+    assert [r["session_id"] for r in rows] == [session], rows
+
+
+async def test_a_resumed_sessions_run_continues_its_earlier_run_and_its_write_is_kept(
+    writes: Writes,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    if not shutil.which("node"):
+        pytest.skip("the hooks need node on PATH")
+    w = writes.w
+    # The earlier run, which the server answered under another id than the session's own,
+    # read `P`; SessionEnd left its id in the session's run state, no longer begun.
+    earlier, session = f"r{uuid.uuid4().hex[:12]}", f"s{uuid.uuid4().hex[:8]}"
+    await run_reads.begin(w.org, earlier, X)
+    await writes.read(w.item_p, key=f"run:{earlier}")
+    state = tmp_path / f"loom-run-{hashlib.sha1(session.encode()).hexdigest()[:12]}.json"
+    _private(state, {"run_id": earlier})
+    prompt = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt": "go on with the price review",
+        "cwd": str(tmp_path),
+    }
+    token = w.tokens["xw"]
+    seen: list[dict[str, Any]] = []
+
+    async with _forwarding(w.http, seen) as url:
+        # A begin the hook's short bound cut is asked again by the next prompt.
+        for _ in range(3):
+            await _hook(tmp_path, url, token, "loom-run.mjs", prompt)
+            if json.loads(state.read_text()).get("begun"):
+                break
+    begins = [r for r in _requests(seen, "run.begin") if r["answer"].get("run_id")]
+    assert begins, seen
+    begin = begins[-1]
+    assert begin["body"]["parent_run"] == earlier, begin
+    assert begin["answer"]["parent_run"] == earlier, begin
+    resumed = str(begin["answer"]["run_id"])
+    assert resumed != earlier, begin
+
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "resumed-note", "value": TEXT}
+    out = await w.ok("xw", "memory.set", body, **{"X-Loom-Run-Id": resumed})
+    assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
+    # A run that continues none holds no read of `P`: its write is stored for every reader.
+    fresh = await w.ok("xw", "run.begin", {"namespace": ENG, "agent": AGENT, "goal": "other"})
+    other = {**body, "memory_key": "fresh-note"}
+    out = await w.ok("xw", "memory.set", other, **{"X-Loom-Run-Id": str(fresh["run_id"])})
+    assert not out.get("withheld"), out

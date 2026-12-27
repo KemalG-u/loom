@@ -187,18 +187,22 @@ is JSON on stdin.
   server answers 503 `derivation_pending` or `run_label_unavailable` (what
   labels it could not be read, so nothing was stored) and does not mark
   `retryable: false` is kept whole, as last sent, in its own file under
-  `~/.loom/state/held/` (`lib/held-writes.mjs`): a capture or a brief. A
-  flusher post kept so keeps its cursor where it is. A memory window, a save's
-  included, is not held: its op is not idempotent, so the server marks such an
-  answer `retryable: false`, its cursor is put back and a save reports it
-  failed, as for any refusal. The flusher a later Stop starts, and
-  every flusher after its job, sends the due ones again to the server and
-  token they were held for, waiting 30 s and doubling to an hour, never sooner
-  than the answer's `retry_after_s`. One the server holds again, answers 429
-  or marks `retryable: true` stays; one that landed, was refused or may have
-  been kept is dropped, and so is one held seven days ago or whose session
-  now reads off the record or flagged by the session rule. At most 100 are
-  held.
+  `~/.loom/state/held/` (`lib/held-writes.mjs`): a capture, with the headers
+  that named its hook call, or a brief. A flusher post kept so keeps its
+  cursor where it is, and so does a later post of the same op for the same
+  session, held behind it unsent. A memory window, a save's included, is not
+  held: its op is not idempotent, so the server marks such an answer
+  `retryable: false`, its cursor is put back and a save reports it failed, as
+  for any refusal. The flusher a later Stop starts, and every flusher after
+  its job while a request bound remains before its exit, sends the due ones
+  again to the server and token they were held for, waiting 30 s and doubling
+  to an hour, never sooner than the answer's `retry_after_s`. One session's
+  held writes of one op go one at a time, oldest first, and stop at the first
+  that stays held, so a brief is revised with its windows in order. One the
+  server holds again, answers 429 or marks `retryable: true` stays; one that
+  landed, was refused or may have been kept is dropped, and so is one held
+  seven days ago or whose session now reads off the record or flagged by the
+  session rule of the client that held it. At most 100 are held.
 - **Conversation turns land in transcript order.** The server stamps a turn
   when its `conversation.append` arrives, so the flusher sends a Stop's turns
   one at a time, starts none after four request bounds, and stops at the

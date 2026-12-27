@@ -5,6 +5,7 @@ as the request's reads."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ class _Reads:
         unverified: Iterable[str] = (),
         capped: Iterable[str] = (),
         shadows_unread: bool = False,
+        items_unchecked: bool = False,
         live: Mapping[str, int] | None = None,
         person: str = "ana",
     ) -> None:
@@ -49,10 +51,12 @@ class _Reads:
         self.unverified = set(unverified)
         self.capped = frozenset(capped)
         self.shadows_unread = shadows_unread
+        self.items_unchecked = items_unchecked
         self.live = dict(live or {})
         self.kept_sets: list[tuple[str, str]] = []
         self.scopes: list[tuple[str, tuple[str, ...]]] = []
         self.bound: list[per_item_scope.PerItemScope] = []
+        self.memos: list[namespace_labels.ItemMemo] = []
         self.counted: list[tuple[dict[str, frozenset[int]], int]] = []
         monkeypatch.setattr(labels, "request_person", lambda: person)
         monkeypatch.setattr(namespace_labels, "kept_sets", self._kept_sets)
@@ -74,6 +78,7 @@ class _Reads:
         key = tuple(sorted(targets))
         self.scopes.append((org, key))
         self.bound.append(per_item_scope.current())
+        self.memos.append(namespace_labels._memo())
         # The installed loader notes what it admits for the run's record of the reads.
         request_work.note_admitted(self.admitted, {})
         return label_scope.LabelScope(
@@ -81,6 +86,7 @@ class _Reads:
             shadows=self.admitted,
             capped=self.capped,
             shadows_unread=self.shadows_unread,
+            items_unchecked=self.items_unchecked,
         )
 
     async def _count_live(self, org: str, sets: Mapping[str, Any], *, cap: int) -> dict[str, int]:
@@ -173,15 +179,23 @@ async def test_no_readable_target_counts_zero_without_a_scope(
         {"unverified": ["ops"]},
         {"shadows_unread": True},
         {"capped": ["eng~derived"]},
+        {"items_unchecked": True},
         {"sets": {"eng~derived": frozenset(range(1, label_scope.SHADOW_IDS_BOUND_MAX + 2))}},
     ],
-    ids=["grant-unverified", "sets-unread", "shadow-capped", "past-the-item-check"],
+    ids=[
+        "grant-unverified",
+        "sets-unread",
+        "shadow-capped",
+        "items-unchecked",
+        "past-the-item-check",
+    ],
 )
 async def test_a_count_that_would_be_short_raises(
     monkeypatch: pytest.MonkeyPatch, short: dict[str, Any]
 ) -> None:
-    """A grant that could not be verified, label sets the scope could not read whole, and
-    more of the person's sets in one shadow than one item check takes: no count."""
+    """A grant that could not be verified, label sets the scope could not read whole, a
+    kept set whose items were not all checked, and more of the person's sets in one shadow
+    than one item check takes: no count."""
     world: dict[str, Any] = {
         "sets": {"eng~derived": frozenset({3}), "ops~derived": frozenset({5})},
         "admitted": {"eng~derived": (3,), "ops~derived": (5,)},
@@ -253,6 +267,29 @@ async def test_the_count_checks_each_kept_set_as_a_read_and_records_none_of_it_a
     assert scope.checked_sets == frozenset({("eng~derived", 3), ("eng~derived", 4)})
 
 
+async def test_the_count_checks_items_in_a_memo_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request's other reads have spent every item row it may load: the count's scope
+    loads and checks in a memo of its own, and leaves the request's as it was."""
+    reads = _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3})},
+        admitted={"eng~derived": (3,)},
+        live={"eng~derived": 1},
+    )
+    principal = object()
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: principal)
+    spent = namespace_labels.ItemMemo(loaded=label_scope.LABEL_ITEM_ROWS_LOADED_MAX)
+    namespace_labels.items_memo.set((principal, spent))
+
+    assert (await kept_count.kept_count(ORG)).count == 1
+
+    [memo] = reads.memos
+    assert memo is not spent and memo.loaded == 0
+    assert namespace_labels._memo() is spent
+
+
 def _pack(**kw: Any) -> ContextPackInput:
     return ContextPackInput(
         org=ORG, namespace="eng", agent="a", query="q", only_sections=["memories"], **kw
@@ -266,13 +303,21 @@ async def _no_memories(st: Any) -> None:
 async def test_a_pack_counts_kept_rows_only_when_it_sends_kept_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(context_pack, "_pack_memories", _no_memories)
     reads = _Reads(
         monkeypatch,
         sets={"eng~derived": frozenset({3})},
         admitted={"eng~derived": (3,)},
         live={"eng~derived": 1},
     )
+
+    async def memories_after_the_count(st: Any) -> None:
+        # The pack waits for the count only while a section runs.
+        for _ in range(100):
+            if reads.counted:
+                return
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(context_pack, "_pack_memories", memories_after_the_count)
 
     plain = await handle_context_pack(_pack())
     assert plain.kept is None
@@ -299,6 +344,28 @@ async def test_a_count_that_fails_leaves_the_pack_whole_without_one(
     assert (out.partial, out.partial_reason) == (False, "")
 
 
+async def test_a_count_still_running_when_the_sections_are_done_leaves_no_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pack waits for the count only while its sections run, as for advice: a slow
+    count delays nothing, answers no `kept` and is no cut."""
+    monkeypatch.setattr(context_pack, "_pack_memories", _no_memories)
+    started = asyncio.Event()
+
+    async def slow(org: str) -> KeptCount:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("never answered")
+
+    monkeypatch.setattr(context_pack, "kept_count", slow)
+
+    out = await asyncio.wait_for(handle_context_pack(_pack(kept_count=True)), timeout=5)
+
+    assert started.is_set()
+    assert out.kept is None
+    assert (out.partial, out.partial_reason) == (False, "")
+
+
 async def test_the_kept_sets_are_read_once_per_mark_and_refused_past_one_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -309,7 +376,11 @@ async def test_the_kept_sets_are_read_once_per_mark_and_refused_past_one_read(
     reads: list[dict[str, Any]] = []
 
     class _Client:
-        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], *, settings: Any = None
+        ) -> list[dict[str, Any]]:
+            # read as a shadow's sets are: a set a write just added is found
+            assert ch.sequential_reads_active() and settings == ch.decision_settings()
             reads.append(params)
             return found
 

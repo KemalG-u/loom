@@ -11,13 +11,20 @@
 // (resendHeld in lib/flush-job.mjs): never rebuilt from the transcript, which
 // would send turns the held write did not hold.
 //
+// One session's held writes of one op form a queue: they go again one at a
+// time, oldest first, so a brief is revised with its windows in the order
+// they were made, and a flusher post of an op its session holds an earlier
+// write of is held behind it, unsent (heldAhead), with the citation it was to
+// be sent with (`derivation`). A queue waits while its oldest write is not due
+// or another flusher is sending one of its writes (a claim).
+//
 // A held write goes again only to the server and token it was sent with (the
 // token kept as a fingerprint, never itself), only while its session reads on
-// the record and unflagged by the session rule, and is dropped seven days after
-// it was held, as the code hook's event files are. It waits 30 s, doubling to
-// an hour, and never less than the `retry_after_s` the server's answer names:
-// a write held until its writer's own reads leave the token's window names
-// that wait, which can be hours.
+// the record and unflagged by the session rule of the client that held it,
+// and is dropped seven days after it was held, as the code hook's event files
+// are. It waits 30 s, doubling to an hour, and never less than the
+// `retry_after_s` the server's answer names: a write held until its writer's
+// own reads leave the token's window names that wait, which can be hours.
 //
 // Imports only node: modules and the state modules the send gate reads.
 
@@ -68,13 +75,11 @@ function heldDir(env) {
   return path.dirname(durablePath("held", "-", { env }));
 }
 
-/** The held writes' files, claims left out. */
-function heldFiles(env) {
+/** The names in the held writes' directory: the writes (`.json`), and the claims
+ *  and the writes being written beside them (`.tmp`). */
+function heldNames(env) {
   try {
-    return fs
-      .readdirSync(heldDir(env))
-      .filter((name) => name.endsWith(".json"))
-      .map((name) => path.join(heldDir(env), name));
+    return fs.readdirSync(heldDir(env));
   } catch {
     return [];
   }
@@ -92,55 +97,96 @@ const isEntry = (v) =>
   Number.isFinite(v.held_ms) &&
   Number.isFinite(v.next_ms);
 
-/** Keep the write `body` of `op` the server held (heldFor) for a resend to
- *  `serverUrl` with `token`, with the `headers` it was sent with, for `session`
- *  ("" for none), after the wait the answer `res` names (heldWaitMs). False when
- *  it was not kept: HELD_MAX writes are held already, or the file could not be
- *  written. */
+/** The held writes for `serverUrl` and `token`, oldest first, as {file, entry,
+ *  taken}: `taken` for a claim another flusher is sending or a write not yet in
+ *  place. One that cannot be read, or that names another server or token, is
+ *  left out. */
+function listHeld(serverUrl, token, env) {
+  const fp = fingerprint(token);
+  const out = [];
+  for (const name of heldNames(env)) {
+    const file = path.join(heldDir(env), name);
+    const got = readDurable(file);
+    const entry = got.state === "ok" ? got.value : null;
+    if (isEntry(entry) && entry.server === String(serverUrl) && entry.token === fp) {
+      out.push({ file, entry, taken: !name.endsWith(".json") });
+    }
+  }
+  return out.sort((a, b) => a.entry.held_ms - b.entry.held_ms);
+}
+
+const queueKey = ({ session, op }) => `${session}\n${op}`;
+
+/** Keep the write `body` of `op` for a resend to `serverUrl` with `token`, with
+ *  the `headers` it was sent with, for `session` ("" for none) of `client` (the
+ *  host whose session rule judges it), after the wait the answer `res` that held
+ *  it names (heldWaitMs). A write held behind an earlier one of its queue, never
+ *  sent, has no `res` and names the job's `derivation`, the citation its first
+ *  send goes through. False when it was not kept: HELD_MAX writes are held
+ *  already, or the file could not be written. */
 export function holdWrite(
   op,
   body,
-  { session = "", headers = null, res = null, serverUrl, token, now = Date.now(), env = process.env } = {},
+  {
+    session = "",
+    headers = null,
+    res = null,
+    derivation = null,
+    client = hookClient(),
+    serverUrl,
+    token,
+    now = Date.now(),
+    env = process.env,
+  } = {},
 ) {
   if (!op || !body || typeof body !== "object" || !serverUrl || !token) return false;
-  if (heldFiles(env).length >= HELD_MAX) return false;
+  if (heldNames(env).filter((name) => name.endsWith(".json")).length >= HELD_MAX) return false;
   const key = `${now}:${process.pid}:${crypto.randomBytes(6).toString("hex")}`;
   return writeDurable(durablePath("held", key, { env }), {
     v: 1,
     op,
     body,
     ...(headers && typeof headers === "object" && { headers }),
+    ...(derivation && typeof derivation === "object" && { derivation }),
     session: String(session ?? ""),
+    client: String(client),
     server: String(serverUrl),
     token: fingerprint(token),
     attempts: 0,
     held_ms: now,
-    next_ms: now + heldWaitMs(0, res),
+    next_ms: now + (derivation ? 0 : heldWaitMs(0, res)),
   });
 }
 
-/** The held writes due by `now` for `serverUrl` and `token`, oldest first, as
- *  {file, entry}. One that cannot be read, or that names another server or token,
- *  is left as it is. */
+/** Whether a write of `op` for `session` is held for `serverUrl` and `token`, in
+ *  place, claimed or being written: a later one sent now would land first. */
+export function heldAhead(op, session, { serverUrl, token, env = process.env } = {}) {
+  if (!session || !serverUrl || !token) return false;
+  const key = queueKey({ session, op });
+  return listHeld(serverUrl, token, env).some(({ entry }) => queueKey(entry) === key);
+}
+
+/** The queues of held writes due by `now` for `serverUrl` and `token`: one
+ *  session's writes of one op, oldest first, as {file, entry}, whose oldest is
+ *  due and none of which another flusher took. */
 export function dueHeld({ serverUrl, token, now = Date.now(), env = process.env } = {}) {
   if (!serverUrl || !token) return [];
-  const fp = fingerprint(token);
-  const due = [];
-  for (const file of heldFiles(env)) {
-    const got = readDurable(file);
-    const entry = got.state === "ok" ? got.value : null;
-    if (isEntry(entry) && entry.server === String(serverUrl) && entry.token === fp && entry.next_ms <= now) {
-      due.push({ file, entry });
-    }
+  const queues = new Map();
+  for (const held of listHeld(serverUrl, token, env)) {
+    const key = queueKey(held.entry);
+    if (!queues.has(key)) queues.set(key, []);
+    queues.get(key).push(held);
   }
-  return due.sort((a, b) => a.entry.held_ms - b.entry.held_ms);
+  return [...queues.values()]
+    .filter((queue) => queue[0].entry.next_ms <= now && !queue.some(({ taken }) => taken))
+    .map((queue) => queue.map(({ file, entry }) => ({ file, entry })));
 }
 
 /** Take the held write `file` for one resend: renamed to a claim no other process
- *  lists, and touched, since a rename keeps the time of a file last written up to
- *  an hour ago: the durable sweep removes the claim an hour after it was taken if
- *  this process dies before it settles it. The claim's path, or "" when another
- *  process took it first. */
+ *  lists as due, and touched, since a rename keeps the time of a file last
+ *  written up to an hour ago: the durable sweep removes the claim an hour after
+ *  it was taken if this process dies before it settles it. The claim's path, or
+ *  "" when another process took it first. */
 export function claimHeld(file) {
   const claim = `${file}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.tmp`;
   try {
@@ -168,11 +214,12 @@ export function settleHeld(file, claim, entry) {
 }
 
 /** Whether held write `entry` may still go at `now`: held less than seven days
- *  ago, by a session that reads on the record now and that the session rule does
- *  not flag (a write that names no session has none to read). */
-export function heldMayGo(entry, { now = Date.now(), env = process.env, client = hookClient() } = {}) {
+ *  ago, by a session that reads on the record now and that the session rule of
+ *  the client that held it does not flag (a write that names no session has
+ *  none to read). */
+export function heldMayGo(entry, { now = Date.now(), env = process.env } = {}) {
   if (now - entry.held_ms > HELD_KEEP_MS) return false;
   if (!entry.session) return true;
   if (sessionView(entry.session, { env }).off) return false;
-  return !sessionProtection(client, entry.session, { env }).protected;
+  return !sessionProtection(entry.client || hookClient(), entry.session, { env }).protected;
 }

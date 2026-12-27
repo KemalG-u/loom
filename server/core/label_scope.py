@@ -1085,20 +1085,23 @@ class LabelScope:
     names, and no other row of its set. `shadows_unread` says the label sets, or the grant
     of a namespace one names, could not be read, so `shadows` may lack a set the request
     reads: a read serves fewer rows, while a caller that keeps the readable sets past the
-    request (an erasure's plan) refuses instead. `uncounted` says the request's audience
-    cut label sets of a shadow whose rows no read counts, so each read that takes the scope
-    reads partial for the audience. `left_out` holds the documents, each admitted by the
-    caller's check, of the rows the scope leaves out, by the key a left-out document is
-    counted by (`per_item_scope.left_out_key`): the items of the `own_only` sets that a
-    limit refuses, and under `own` (`request_mode`) for a request that serves items, the
-    items of the `per_item` sets, whose other writers' rows it leaves out. `clamped` names
-    the limits that refuse the first. Each read that takes the scope counts both
+    request (an erasure's plan) refuses instead. `items_unchecked` says a set that carries
+    items was refused without a check of every item (past the request's item rows, unread,
+    or an item's check unverified), so a read serves fewer rows, while a count that must be
+    whole (the kept count) refuses. `uncounted` says the request's audience cut label sets
+    of a shadow whose rows no read counts, so each read that takes the scope reads partial
+    for the audience. `left_out` holds the documents, each admitted by the caller's check,
+    of the rows the scope leaves out, by the key a left-out document is counted by
+    (`per_item_scope.left_out_key`): the items of the `own_only` sets that a limit refuses,
+    and under `own` (`request_mode`) for a request that serves items, the items of the
+    `per_item` sets, whose other writers' rows it leaves out. `clamped` names the limits
+    that refuse the first. Each read that takes the scope counts both
     (`namespace_labels._note_taken`). The condition reads none of `shadows_unread`,
-    `uncounted`, `loaded`, `kept`, `left_out` and `clamped`, so `cache_key` leaves them
-    out. `kept_person_entries` maps a shadow to the kept person entries its readable sets
-    carry, those read on the reader's own rows alone included, which those sets' ids fix:
-    a read takes the caller's own kept rows only from a shadow whose sets hold its entry,
-    or a capped one (`memory.store.sql.own_kept_read`)."""
+    `items_unchecked`, `uncounted`, `loaded`, `kept`, `left_out` and `clamped`, so
+    `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
+    entries its readable sets carry, those read on the reader's own rows alone included,
+    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
+    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -1110,6 +1113,7 @@ class LabelScope:
     admit: AdmitContext | None = None
     shadows_unread: bool = False
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    items_unchecked: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""

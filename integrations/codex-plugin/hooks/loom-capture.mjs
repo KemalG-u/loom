@@ -24,8 +24,9 @@
 // namespace that refuses one for want of a run is noted for the next prompt to
 // tell, and gets no more of that op while the session cites none for the same
 // cause. One the server holds because the record of those reads cannot be read
-// (a 503 `derivation_pending`) is kept whole and sent again, unchanged, by the
-// flusher a later Stop starts (lib/held-writes.mjs).
+// (a 503 `derivation_pending`) is kept whole, with the headers that named its
+// hook call, and sent again, unchanged, by the flusher a later Stop starts
+// (lib/held-writes.mjs).
 //
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the
@@ -54,6 +55,7 @@ import {
   envNumber,
   extractFiles,
   gitToplevel,
+  hookCallHeaders,
   inferActionType,
   planeEnabled,
   postFireAndForget,
@@ -512,7 +514,8 @@ async function main() {
     if (derivationRefusedIn(payload.session_id, op, scope.namespace, citation)) return;
     sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation)
       .then(({ res, sent }) => {
-        if (heldFor(res)) holdWrite(op, sent, { session: payload.session_id || "", res, serverUrl, token });
+        if (!heldFor(res)) return;
+        holdWrite(op, sent, { session: payload.session_id || "", headers: hookCallHeaders(), res, serverUrl, token });
       })
       .catch(() => {});
   };

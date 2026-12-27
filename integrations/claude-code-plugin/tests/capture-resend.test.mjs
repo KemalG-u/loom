@@ -1,6 +1,8 @@
 // A write the server holds because the record of the session's reads cannot be
 // read (503 `derivation_pending`, or `run_label_unavailable`) is kept whole and
-// sent again, unchanged, once it is due: never rebuilt from the transcript.
+// sent again, unchanged, once it is due: never rebuilt from the transcript. One
+// session's held writes of one op go one at a time, oldest first, and a later
+// post of that op waits behind them.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,8 +15,19 @@ import { fileURLToPath } from "node:url";
 
 import { HELD_KEEP_MS, durablePath, readDurable, sweepDurable, writeDurable } from "../lib/durable-state.mjs";
 import { RESEND_MAX, resendHeld, runFlushJob } from "../lib/flush-job.mjs";
-import { HELD_MAX, claimHeld, dueHeld, heldFor, heldMayGo, heldWaitMs, holdWrite } from "../lib/held-writes.mjs";
+import {
+  HELD_MAX,
+  claimHeld,
+  dueHeld,
+  heldAhead,
+  heldFor,
+  heldMayGo,
+  heldWaitMs,
+  holdWrite,
+} from "../lib/held-writes.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { flagSession } from "../lib/session-protection.mjs";
+import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const CAPTURE = fileURLToPath(new URL("../hooks/loom-capture.mjs", import.meta.url));
@@ -256,6 +269,132 @@ test("a held write of a session now off the record, or held a week ago, is dropp
   assert.deepEqual([counts, posts, heldFiles(env)], [{ sent: 0, held: 0, dropped: 1 }, 0, []]);
 });
 
+test("a held write of a session the session rule flagged is dropped, by the rule of the client that held it", () => {
+  const { env } = home();
+  const now = Date.now();
+  assert.ok(flagSession("codex", "s-cx", { env: {} }));
+  assert.ok(flagSession("claude-code", "s-cc", { env: {} }));
+  const held = (session, client) => ({ session, client, held_ms: now });
+  assert.equal(heldMayGo(held("s-cx", "codex"), { now, env }), false);
+  assert.equal(heldMayGo(held("s-cx", "claude-code"), { now, env }), true);
+  assert.equal(heldMayGo(held("s-cc", "claude-code"), { now, env }), false);
+  assert.equal(heldMayGo(held("s-cc", "codex"), { now, env }), true);
+  // The client that held a write is kept with it: a flusher of the other client judges it so.
+  holdWrite("observe.record", OBSERVATION, { session: "s-cx", client: "codex", serverUrl: SERVER, token: TOKEN, env });
+  assert.equal(entries(env)[0].client, "codex");
+});
+
+const brief = (n) => ({ org: "acme", namespace: "dev", key: "auto/web/main", text: `window ${n}` });
+
+test("one session's held briefs go one at a time, oldest first, and stop at the first held again", async () => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env, mayGo: () => true };
+  for (const n of [2, 1]) {
+    holdWrite("session.brief_save", brief(n), { session: "s1", serverUrl: SERVER, token: TOKEN, env, now: n });
+  }
+  // Another session's brief is a queue of its own.
+  holdWrite("session.brief_save", brief(9), { session: "s2", serverUrl: SERVER, token: TOKEN, env, now: 3 });
+  assert.deepEqual(
+    dueHeld({ ...opts, now: 60_000 }).map((queue) => queue.map(({ entry }) => entry.body.text)),
+    [["window 1", "window 2"], ["window 9"]],
+  );
+  const sent = [];
+  // The first window is held again: the second waits behind it.
+  const holding = async (_op, body) => (sent.push(body.text), body.text === "window 1" ? pending() : OK);
+  assert.deepEqual(await resendHeld(holding, { ...opts, now: 60_000 }), { sent: 1, held: 1, dropped: 0 });
+  assert.deepEqual(sent.sort(), ["window 1", "window 9"]);
+  // Due again, both go in order: the second only once the first landed.
+  sent.length = 0;
+  const slowFirst = async (_op, body) => {
+    if (body.text === "window 1") await new Promise((r) => setTimeout(r, 30));
+    sent.push(body.text);
+    return OK;
+  };
+  const later = Date.now() + 3_600_000;
+  assert.deepEqual(await resendHeld(slowFirst, { ...opts, now: later }), { sent: 2, held: 0, dropped: 0 });
+  assert.deepEqual(sent, ["window 1", "window 2"]);
+  assert.deepEqual(heldFiles(env), []);
+});
+
+test("a queue waits while its oldest write is not due or another flusher sends one of it", () => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env };
+  const res = pending({ retry_after_s: 7200 });
+  holdWrite("session.brief_save", brief(1), { ...opts, session: "s1", res, now: 1 });
+  holdWrite("session.brief_save", brief(2), { ...opts, session: "s1", now: 2 });
+  assert.deepEqual(dueHeld({ ...opts, now: 60_000 }), [], "the second is due, the first is not");
+  const [first] = dueHeld({ ...opts, now: 7_300_000 })[0];
+  assert.ok(claimHeld(first.file));
+  assert.deepEqual(dueHeld({ ...opts, now: 7_300_000 }), [], "the first is being sent");
+  assert.equal(heldAhead("session.brief_save", "s1", opts), true);
+  assert.equal(heldAhead("session.brief_save", "s2", opts), false);
+  assert.equal(heldAhead("observe.record", "s1", opts), false);
+});
+
+test("a post of an op its session holds an earlier write of is held behind it, unsent", async () => {
+  const cursor = new Map([["/c", "40"]]);
+  const io = { read: (p) => cursor.get(p) ?? "", write: (p, n) => cursor.set(p, String(n)) };
+  const derivation = { session_id: "s1", cause: "" };
+  const job = {
+    posts: [{ op: "session.brief_save", body: brief(2), headers: { "x-loom-repo": "r" } }],
+    cursorPath: "/c",
+    advanceTo: 40,
+    rollbackTo: 10,
+    derivation,
+  };
+  let posts = 0;
+  const post = async () => (posts++, OK);
+  const held = [];
+  const out = await runFlushJob(structuredClone(job), {
+    post,
+    cursor: io,
+    hold: (...args) => (held.push(args), true),
+    waiting: (op, session) => op === "session.brief_save" && session === "s1",
+  });
+  assert.equal(posts, 0);
+  assert.deepEqual(out.outcomes, ["unknown"]);
+  assert.deepEqual(held, [
+    ["session.brief_save", brief(2), { headers: { "x-loom-repo": "r" }, session: "s1", derivation }],
+  ]);
+  assert.equal(cursor.get("/c"), "40", "its window is never read again");
+  // One that cannot be kept goes now.
+  await runFlushJob(structuredClone(job), { post, cursor: io, hold: () => false, waiting: () => true });
+  assert.equal(posts, 1);
+});
+
+test("a write held behind an earlier one goes in its turn through its citation, and is kept as that send carried it", async (t) => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env };
+  holdWrite("session.brief_save", brief(1), { ...opts, session: "s1", res: pending(), now: 1 });
+  const sid = `held-cited-${process.pid}`;
+  t.after(() => removeFile(sessionStatePath("derivation", sid, { ext: ".jsonl" })));
+  const derivation = { session_id: sid, cause: "" };
+  const cited = { ...brief(2), derived_from_run: "cc-gone" };
+  holdWrite("session.brief_save", cited, { ...opts, session: "s1", derivation, now: 2 });
+  const unknownRun = { status: 422, body: { detail: { code: "VALIDATION_FAILED", reason: "derivation_unknown" } } };
+  const sent = [];
+  const answers = [OK, unknownRun, pending()];
+  const post = async (op, body) => (sent.push(body), answers.shift());
+  const counts = await resendHeld(post, { ...opts, mayGo: () => true, now: 60_000 });
+  assert.deepEqual(counts, { sent: 1, held: 1, dropped: 0 });
+  // The cited run the server has no record of goes once more without it, as any first send does.
+  const { derived_from_run: _run, ...uncited } = cited;
+  assert.deepEqual(sent, [brief(1), cited, uncited]);
+  const [kept] = entries(env);
+  assert.deepEqual([kept.body, kept.derivation, kept.attempts], [uncited, undefined, 1]);
+});
+
+test("a flusher starts no resend past its bound", async () => {
+  const { env } = home();
+  holdWrite("observe.record", OBSERVATION, { serverUrl: SERVER, token: TOKEN, env, now: 1 });
+  let posts = 0;
+  const post = async () => (posts++, OK);
+  const opts = { serverUrl: SERVER, token: TOKEN, env, mayGo: () => true, now: 60_000 };
+  assert.deepEqual(await resendHeld(post, { ...opts, startBy: Date.now() - 1 }), { sent: 0, held: 0, dropped: 0 });
+  assert.equal(posts, 0);
+  assert.equal(entries(env).length, 1);
+});
+
 test("at most HELD_MAX writes are held, and the durable sweep removes a held write a week old", () => {
   const { env } = home();
   for (let i = 0; i < HELD_MAX; i++) {
@@ -276,7 +415,7 @@ async function fakeLoom(answer) {
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const op = String(req.url).replace("/v1/", "");
-      seen.push({ op, body: raw ? JSON.parse(raw) : {} });
+      seen.push({ op, body: raw ? JSON.parse(raw) : {}, headers: req.headers });
       const { status, body } = answer(op, seen);
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
@@ -298,7 +437,7 @@ const until = async (cond) => {
   return cond();
 };
 
-test("an observation the server holds is kept, and the next flusher sends it again unchanged", async (t) => {
+test("an observation the server holds is kept with its hook call, and the next flusher sends it again unchanged", async (t) => {
   const { dir, env: homeEnv } = home();
   let holding = true;
   const loom = await fakeLoom((op) => (op === "observe.record" && holding ? pending() : OK));
@@ -323,6 +462,12 @@ test("an observation the server holds is kept, and the next flusher sends it aga
   // What the transport adds to an automatic call is added again when it goes again.
   const { include_per_item: _added, ...wire } = observed()[0].body;
   assert.deepEqual([entry.op, entry.body, entry.session], ["observe.record", wire, "s1"]);
+  const hookCall = {
+    "x-loom-hook-name": "loom-capture",
+    "x-loom-conversation-id": "s1",
+    "x-loom-hook-event": "PostToolUse",
+  };
+  for (const [name, value] of Object.entries(hookCall)) assert.equal(entry.headers[name], value, name);
 
   // Due now, and the server reads the record again: the flusher sends it as it was held.
   writeDurable(path.join(heldDir(homeEnv), heldFiles(homeEnv)[0]), { ...entry, next_ms: 0 });
@@ -332,5 +477,7 @@ test("an observation the server holds is kept, and the next flusher sends it aga
   await run(FLUSHER, [job], env);
   assert.equal(observed().length, 2);
   assert.deepEqual(observed()[1].body, observed()[0].body);
+  // It reads as the hook call that made it, not as the flusher.
+  for (const [name, value] of Object.entries(hookCall)) assert.equal(observed()[1].headers[name], value, name);
   assert.deepEqual(heldFiles(homeEnv), []);
 });

@@ -3055,13 +3055,15 @@ async def _pack_scoped_ended(st: _PackState) -> None:
 
 
 # The count of the caller's kept rows runs beside the sections too, under this name; it is
-# no section and renders nothing.
+# no section and renders nothing. Like an advisory section, a pack that runs others waits
+# for it only while those run.
 _KEPT = "kept"
 
 
 async def _pack_kept(st: _PackState) -> None:
     """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
-    fails is noted and leaves no count, as one the deadline cuts does."""
+    fails is noted and leaves no count, as one still running when the sections are done
+    does, and neither is named in the pack's cut or among its advice not ready."""
     st.kept = await kept_count(st.input.org)
 
 
@@ -3137,7 +3139,7 @@ async def _gather_sections(
         for name in _PACK_SECTIONS
         if name not in _ADVISORY
     )
-    advisory = _ADVISORY if runs_others else ()
+    advisory = _ADVISORY | {_KEPT} if runs_others else ()
     answers, stopped, timed_out = await _await_sections(until, sections, advisory)
     if timed_out:
         # an unfinished count leaves no section out: the pack answers no count. Nor do the
@@ -3152,7 +3154,7 @@ async def _gather_sections(
         if "memories" in st.cut and st.asked_taken_up:
             st.cut.append("taken_up_memories")
     else:
-        st.not_ready.extend(stopped)
+        st.not_ready.extend(name for name in stopped if name != _KEPT)
     # A section that counts what the request's per-item scope leaves out and did not finish
     # leaves the count partial, which would read as exact: the pack answers none.
     if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):

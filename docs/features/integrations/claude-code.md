@@ -1957,16 +1957,19 @@ as before, and are labelled from the same run once they read it.
   automatic reads](#per-item-content-in-automatic-reads)).
 - **A write held for an unreadable record.** A capture or a brief the server answers 503
   `derivation_pending` or `run_label_unavailable`, and does not mark `retryable: false`,
-  stored nothing: what labels it could not be read. The hook keeps it, as it was last sent,
-  in `~/.loom/state/held/`, and the flusher a later Stop starts sends it again unchanged, to
-  the same server with the same token, 30 seconds later and then at doubling waits up to an
-  hour, never sooner than the answer's `retry_after_s`; it is never rebuilt from the
-  transcript. A resend the server holds again, answers 429 or marks `retryable: true` is
-  kept; one that lands, is refused or may have been stored is dropped, and so is one held
-  for seven days or whose session went off the record or was flagged by the session rule
-  since. At most 100 are held. A memory window is not held: its op is not idempotent, so
-  the server marks such an answer `retryable: false`, and the window's turns are sent again
-  from the transcript at the next Stop, as for any refusal.
+  stored nothing: what labels it could not be read. The hook keeps it, as it was last sent
+  (a capture with the headers that named its hook call), in `~/.loom/state/held/`, and the
+  flusher a later Stop starts sends it again unchanged, to the same server with the same
+  token, 30 seconds later and then at doubling waits up to an hour, never sooner than the
+  answer's `retry_after_s`; it is never rebuilt from the transcript. A session's held
+  writes of one kind go one at a time, oldest first, and a brief made while an earlier one
+  of the session is held waits behind it, so the brief is revised with its windows in
+  order. A resend the server holds again, answers 429 or marks `retryable: true` is kept;
+  one that lands, is refused or may have been stored is dropped, and so is one held for
+  seven days or whose session went off the record or was flagged by the session rule since.
+  At most 100 are held. A memory window is not held: its op is not idempotent, so the server
+  marks such an answer `retryable: false`, and the window's turns are sent again from the
+  transcript at the next Stop, as for any refusal.
 - Before every replica runs the release that labels writes, a write whose label names
   another namespace is answered 503 `rollout_incomplete`: the working-memory note is
   written again at the next Stop that changes it, and the brief and conversation flushers
@@ -1994,8 +1997,9 @@ holds them when one does:
 
 The count stops at 10,000, shown as `10,000+`. A memory whose person deleted it, or that
 drew on an item whose access list no longer admits them, is not counted. A count that cannot
-be read whole, because a grant or the label state it needs could not be read, prints no line
-rather than a short one. The line never
+be read whole, because a grant, the label state or an item's access list it needs could not
+be read, prints no line rather than a short one, and so does a count not done when the
+primer's other reads are. The line never
 goes into the primer, which Claude Code sends as one cached block: a count that changes
 would rewrite it every session. A server a release behind names `kept_count` in
 `ignored_args`, and no line is printed.

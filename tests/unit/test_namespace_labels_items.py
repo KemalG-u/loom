@@ -11,12 +11,14 @@ rows alone checks only the sets that hold one, or every set when it cannot tell 
 under a scope that marks no mirror read, as an earlier client's read that serves items
 and its own rows alone checks them, and a copy such a read then serves still marks it; an
 unverified answer (marked the server's), a failed check, no check and a set past the
-request's item bound admit nothing, and a set past the bound is not loaded. The bound
+request's item bound admit nothing and leave the scope `items_unchecked`, which a list's
+refusal and a retired item do not, and a set past the bound is not loaded. The bound
 counts the item rows a request loaded, once a load succeeds, and a set that does not fit
-refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
-items, the item sets load in parts that each fit a form field, or as bigints from
-Postgres, and the statement that finds the caller's own sets sends its ids in such parts
-too, and asks once per request and writer of a set, also from scopes built at once."""
+refuses itself alone; a memo apart has a bound of its own; a shadow lets in at most
+`SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
+form field, or as bigints from Postgres, and the statement that finds the caller's own
+sets sends its ids in such parts too, and asks once per request and writer of a set, also
+from scopes built at once."""
 
 from __future__ import annotations
 
@@ -160,6 +162,7 @@ async def test_a_set_whose_every_item_is_admitted_is_read(world: Any) -> None:
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 22, 24)}
     assert scope.per_item == {SHADOW: frozenset({21, 22})}
+    assert scope.items_unchecked is False
     # One check for the distinct items of the sets the entries admit: B once, D never.
     assert world.check.asked == [[A, B, C]]
     # The check's own reads let in no row that carries items, so they never load items.
@@ -263,6 +266,8 @@ async def test_one_refused_item_refuses_every_set_that_carries_it(world: Any) ->
     world.check.admits = {A, C}
     scope = await _read()
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
+    # A list's refusal is a check's answer: every item was checked.
+    assert scope.items_unchecked is False
     assert world.counted == [("admitted", 2), ("refused", 1)]
 
 
@@ -584,6 +589,8 @@ async def test_a_set_a_purge_retired_is_refused_unchecked(world: Any) -> None:
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert world.check.asked == [[A, B]]
+    # No list admits a retired item: the set is refused by its lists, not left unchecked.
+    assert scope.items_unchecked is False
 
 
 @pytest.mark.parametrize("how", ["unverified", "failed", "none installed"])
@@ -598,6 +605,7 @@ async def test_an_answer_no_check_verified_admits_no_item(
         monkeypatch.setattr(label_scope, "_item_check", None)
     scope = await _read()
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
+    assert scope.items_unchecked is True
     assert world.counted == [("unverified", 3)]
     # The rows it hides are the server's answer, not the reader's refusal.
     assert world.unverified == 1
@@ -609,9 +617,36 @@ async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
     monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
+    assert scope.items_unchecked is True
     assert world.check.asked == [[A, B]] and world.capped == [1]
     # The set past the bound is not loaded either: its count says it does not fit.
     assert world.loads == [[101]] and world.unverified == 0
+
+
+async def test_a_set_an_unverified_check_refused_earlier_stays_unchecked(world: Any) -> None:
+    """A repeat of the request's read is answered from its memo, which keeps that the
+    check could not verify the items: the set is still unchecked, not refused by a list."""
+    world.check.admits = None
+    await _read()
+    world.check.admits = {A, B, C, D}
+    assert (await _read()).items_unchecked is True
+    assert world.check.asked == [[A, B, C]]
+
+
+async def test_a_memo_apart_has_the_whole_item_bound_and_leaves_the_requests(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request's reads spent its item bound: inside `items_memo_apart` a scope loads
+    and checks within a bound of its own, and the request's memo is as it was after."""
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
+    request = namespace_labels._memo()
+    request.loaded = 4
+    assert (await _read()).items_unchecked is True
+    with namespace_labels.items_memo_apart():
+        scope = await _read()
+        assert namespace_labels._memo() is not request
+    assert scope.per_item == {SHADOW: frozenset({21, 22})} and scope.items_unchecked is False
+    assert namespace_labels._memo() is request and request.loaded == 4
 
 
 async def test_a_set_loaded_earlier_in_the_request_costs_nothing_more(
@@ -635,7 +670,7 @@ async def test_the_bound_counts_the_item_rows_a_request_loaded(
     world.items[104] = (D,)
     later = [ShadowSet(25, ("r1#0",), 104, 1), ShadowSet(26, ("r3#0",), 104, 1)]
     read = await namespace_labels._readable_item_sets(ORG, later, with_items=False)
-    assert read == namespace_labels.ItemSetsRead()
+    assert read == namespace_labels.ItemSetsRead(unchecked=frozenset({104}))
     # Both label sets that carry the refused item set are counted.
     assert world.capped == [2]
     assert world.loads == [[101, 102]] and world.check.asked == [[A, B, C]]
@@ -685,6 +720,7 @@ async def test_a_shadow_lets_in_its_first_sets_that_carry_items_up_to_the_id_bou
     monkeypatch.setattr(label_scope, "SHADOW_IDS_BOUND_MAX", 1)
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
+    assert scope.items_unchecked is True
     assert world.capped == [1] and world.loads == [[101]] and world.check.asked == [[A, B]]
 
 
@@ -863,6 +899,7 @@ async def test_an_unread_item_set_serves_no_row_that_carries_items(
     monkeypatch.setattr(namespace_labels, "_read_item_sets", down)
     scope = await _read()
     assert scope.shadows == {SHADOW: (24,)} and world.check.asked == []
+    assert scope.items_unchecked is True
 
 
 async def test_items_admitted_answers_from_the_requests_memo(world: Any) -> None:

@@ -8,12 +8,16 @@ count finds those label sets (`namespace_labels.kept_sets`), keeps the ones the 
 scope over their targets still admits, each item's list checked as a read checks it, in the
 targets the caller reads, and counts the shadows' live rows under them in one statement,
 stopping at `KEPT_COUNT_MAX`. A person no list admits any more counts none of its rows; a
-kept row its person deleted is no longer live.
+kept row its person deleted is no longer live. The scope loads and checks the sets' items
+in a memo of its own (`namespace_labels.items_memo_apart`), so the count neither spends
+the item rows the request's other reads load nor depends on how many they loaded first.
 
 A count short of what the person reads is never answered: where a target's grant could not
 be verified, the scope could not read its shadows' label sets whole (`shadows_unread`,
-`capped`), or a shadow holds more of the person's sets than one item check takes
-(`label_scope.SHADOW_IDS_BOUND_MAX`), the count raises and the pack answers no `kept`.
+`capped`), a kept set's items were not all checked (`items_unchecked`: past the item rows
+one request loads, unread, or an item's check unverified), or a shadow holds more of the
+person's sets than one item check takes (`label_scope.SHADOW_IDS_BOUND_MAX`), the count
+raises and the pack answers no `kept`.
 
 The count serves no row: none of what its scope lets in is noted as served, so the run's
 record of the request's reads takes none of it, and the count names no item and no row. A
@@ -54,7 +58,11 @@ async def kept_count(org: str) -> KeptCount:
     if any(len(ids) > label_scope.SHADOW_IDS_BOUND_MAX for ids in sets.values()):
         raise namespace_labels.LabelStateUnavailable(_SHORT)
     checked = frozenset((shadow, i) for shadow, ids in sets.items() for i in ids)
-    with request_work.uncollected(), per_item_scope.checking_rows(checked):
+    with (
+        request_work.uncollected(),
+        per_item_scope.checking_rows(checked),
+        namespace_labels.items_memo_apart(),
+    ):
         targets = sorted({naming.target_of(shadow) for shadow in sets})
         reached = await asyncio.gather(*(authz.row_reach(org, t) for t in targets))
         if None in reached:
@@ -63,7 +71,7 @@ async def kept_count(org: str) -> KeptCount:
         if not readable:
             return KeptCount(link=_link(()))
         scope = await label_scope.scope(org, readable)
-    if scope.shadows_unread or not scope.capped.isdisjoint(sets):
+    if scope.shadows_unread or scope.items_unchecked or not scope.capped.isdisjoint(sets):
         raise namespace_labels.LabelStateUnavailable(_SHORT)
     admitted = {s: ids.intersection(scope.shadows.get(s, ())) for s, ids in sets.items()}
     counted = await kept_rows.count_live(org, admitted, cap=KEPT_COUNT_MAX)
