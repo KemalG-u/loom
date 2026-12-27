@@ -3228,6 +3228,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("working_for", ""),
         ],
     ),
+    ("conversation.append", &[("per_item_outcome", "")]),
+    ("conversation.import", &[("per_item_outcome", "")]),
+    ("conversation.save_message", &[("per_item_outcome", "")]),
     (
         "conversation.search",
         &[("page", ""), ("audience", "audience")],
@@ -43770,6 +43773,12 @@ pub enum ConversationAppendOutputNotIndexed {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationAppendOutput {
+    #[serde(default = "default_conversation_append_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_conversation_append_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_conversation_append_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub msg_id: String,
     pub ts: String,
     #[serde(default = "default_conversation_append_output_stored")]
@@ -43780,6 +43789,17 @@ pub struct ConversationAppendOutput {
     pub indexed: bool,
     #[serde(default = "default_conversation_append_output_not_indexed")]
     pub not_indexed: ConversationAppendOutputNotIndexed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationAppendInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43798,6 +43818,12 @@ pub enum ConversationAppendInputRole {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationAppendInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<ConversationAppendInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -43863,6 +43889,7 @@ impl ConversationAppendInput {
         content: impl Into<String>,
     ) -> Self {
         Self {
+            per_item_outcome: None,
             org: None,
             namespace: None,
             agent: None,
@@ -43876,6 +43903,13 @@ impl ConversationAppendInput {
             metadata: None,
             tokens: None,
         }
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: ConversationAppendInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -44581,6 +44615,17 @@ impl ConversationGetInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ConversationImportInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ConversationImportInputRole {
     #[serde(rename = "user")]
     User,
@@ -44602,6 +44647,12 @@ pub enum ConversationImportInputSourceClass {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationImportInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<ConversationImportInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -44679,6 +44730,7 @@ impl ConversationImportInput {
         content: impl Into<String>,
     ) -> Self {
         Self {
+            per_item_outcome: None,
             org: None,
             namespace: None,
             agent: None,
@@ -44694,6 +44746,13 @@ impl ConversationImportInput {
             ts: None,
             source_class: None,
         }
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: ConversationImportInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -45223,12 +45282,29 @@ pub enum ConversationSaveMessageOutputReason {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationSaveMessageOutput {
+    #[serde(default = "default_conversation_save_message_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_conversation_save_message_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_conversation_save_message_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub conversation_id: String,
     pub message_id: String,
     pub indexed: bool,
     #[serde(default = "default_conversation_save_message_output_reason")]
     pub reason: ConversationSaveMessageOutputReason,
     pub ts: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationSaveMessageInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45243,6 +45319,12 @@ pub enum ConversationSaveMessageInputRole {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationSaveMessageInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<ConversationSaveMessageInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -45276,6 +45358,7 @@ impl ConversationSaveMessageInput {
         user_id: impl Into<String>,
     ) -> Self {
         Self {
+            per_item_outcome: None,
             org: None,
             namespace: None,
             agent: None,
@@ -45285,6 +45368,13 @@ impl ConversationSaveMessageInput {
             content: content.into(),
             user_id: user_id.into(),
         }
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: ConversationSaveMessageInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -177854,6 +177944,15 @@ fn default_context_fetch_output_expires_at() -> Option<String> {
 fn default_context_offload_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conversation_append_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_append_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_append_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_conversation_append_output_stored() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -177955,6 +178054,15 @@ fn default_conversation_list_saved_messages_output_audience() -> Option<String> 
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conversation_list_saved_messages_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_save_message_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_save_message_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conversation_save_message_output_withheld_from_readers() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conversation_save_message_output_reason() -> ConversationSaveMessageOutputReason {
