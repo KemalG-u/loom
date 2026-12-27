@@ -5773,7 +5773,7 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         800,
-        False,
+        True,
         False,
     ),
     "memory.delete_version": OpSpec(
@@ -37839,7 +37839,7 @@ class MemoryDeleteOutput(TypedDict, total=False):
 
 
 class MemoryDeleteUnreadableInput(TypedDict, total=False):
-    "Delete a memory that reads for nobody, by its id, without reading its content: one"
+    "Delete a memory that reads for nobody, by its id, without reading its content."
 
     org: Required[str]
     namespace: Required[str]
@@ -37847,7 +37847,7 @@ class MemoryDeleteUnreadableInput(TypedDict, total=False):
 
 
 class MemoryDeleteUnreadableBody(TypedDict, total=False):
-    "Delete a memory that reads for nobody, by its id, without reading its content: one"
+    "Delete a memory that reads for nobody, by its id, without reading its content."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
