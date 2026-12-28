@@ -61,7 +61,9 @@ parts, memory, storage, build, rebuild and cold-load times, dead-row rebuild cad
 search time and budget shares, with a warning for each figure worth reading first; a
 memory graph's figures are those of the rows the scope's build copies, and a graph's of
 the classes code, conversations, entities, tracker and other those of the rows its build
-copies. A set of `default` on the documents class's whole-namespace scope whose class
+copies. A graph of a scope whose searches the threshold watch found mostly filtered
+(`vector_method_not_helping_share` or more of 100 reads or more) warns `rarely_served`.
+A set of `default` on the documents class's whole-namespace scope whose class
 default is `hnsw` over another method's override queues that graph's build as a set of
 `hnsw` does
 (`methods.builds_default`), whatever the namespace's size, and is weighed and refused as
@@ -111,11 +113,15 @@ its coded copy (`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget and, once the
 namespace's index is placed or while a move off its graph keeps it serving, of its part
-allowance in that index table (`org_budget`), and each scope's refusals. A viewer's
-(`rules.redact`) holds the sizes of the documents class's whole-namespace scope alone,
-and reads each agent scope as `agent#<n>`. The code class's whole-namespace scope of a
-namespace that indexes a repository's branch is labelled `<repository>@<branch>`, the
-name both ops take for it (`server/transport/namespace_resolve.py`).
+allowance in that index table (`org_budget`), each scope's refusals, and on each scope
+what the vector method threshold watch last found of it (`threshold`, from the watch's
+slots, one read per state table): null while the watch has nothing to report of the
+scope and, with `degraded` naming `threshold_unread`, when its slots cannot be read. What
+the watch advises is an admin's to read (the rule `vector_search_report` states). A
+viewer's (`rules.redact`) holds the sizes of the documents class's whole-namespace scope
+alone, and reads each agent scope as `agent#<n>`. The code class's whole-namespace scope
+of a namespace that indexes a repository's branch is labelled `<repository>@<branch>`,
+the name both ops take for it (`server/transport/namespace_resolve.py`).
 """
 
 from __future__ import annotations
@@ -123,6 +129,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -172,6 +179,7 @@ from server.knowledge.api.models_vector_search import (
     OrgBudget,
     ReplicaWarmth,
     ScopeStatus,
+    ScopeThreshold,
     ScopeWarning,
     VectorCopyStatus,
     VectorIvfStatus,
@@ -181,7 +189,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import mirrors, vector_index_read, vector_ivf_build
+from server.knowledge.app import mirrors, vector_index_read, vector_ivf_build, vector_search_report
 from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
@@ -189,6 +197,7 @@ from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
@@ -234,6 +243,38 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
     except Exception as e:  # noqa: BLE001 — an unreadable fact refuses the index, never fails the status
         log.warning("vector search option: %s unreadable: %s", what, error_summary(e))
         return None
+
+
+# What the threshold watch last found of each scope, by class and scope.
+_Watched = Mapping[VectorClass, Mapping[str, ScopeThreshold]]
+
+
+async def _thresholds(org: str, namespace: str, classes: Sequence[VectorClass]) -> _Watched:
+    """What the threshold watch last found of each scope of each of `classes` in the
+    namespace, by class and scope, from one read of each state table their slots are in.
+    Empty, and `degraded` names `threshold_unread`, when they cannot be read."""
+    if not classes:
+        return {}
+    try:
+        found = await watch_store.namespace_slots(org, namespace, classes)
+    except Exception as e:  # noqa: BLE001 — unread slots leave the field null, never fail the status
+        log.warning("vector search option: threshold slots unreadable: %s", error_summary(e))
+        degradations.partial("knowledge", "threshold_unread")
+        return {}
+    return {cls: _class_thresholds(rows) for cls, rows in found.items()}
+
+
+def _class_thresholds(rows: Sequence[watch_store.SlotRow]) -> dict[str, ScopeThreshold]:
+    """What the watch found of each scope of a class, from the class's slot rows."""
+    slots: dict[str, dict[str, watch_store.SlotRow]] = defaultdict(dict)
+    for r in rows:
+        kind, _, rest = r.slot.partition("/")
+        slots[rest.partition("/")[2]][kind] = r  # `<kind>/<class>/<scope>`: a class holds no `/`
+    return {
+        scope: held
+        for scope, by_kind in slots.items()
+        if (held := vector_search_report.scope_threshold(by_kind)) is not None
+    }
 
 
 def _platform() -> bool:
@@ -756,9 +797,11 @@ async def _scope(
     docs: _Documents | None,
     refused: dict[str, str],
     reads: _AdminReads | None,
+    threshold: ScopeThreshold | None,
 ) -> ScopeStatus:
-    """One scope's status. The documents whole-namespace scope (`docs` given) also
-    reads what its index holds, and for an admin (`reads`) the part figures."""
+    """One scope's status, with what the threshold watch found of it (`threshold`). The
+    documents whole-namespace scope (`docs` given) also reads what its index holds, and
+    for an admin (`reads`) the part figures."""
     spec = MEMORY_CHUNK_INDEX if (cls, scope) == ("memory", CHUNKS_SCOPE) else state_spec(cls)
     state = await methods.method_for(org, namespace, cls, scope, spec=spec)
     read_only = rules.READ_ONLY.get((cls, scope))
@@ -825,6 +868,7 @@ async def _scope(
         detail=detail,
         refused=refused,
         warnings=_kept(state, docs),
+        threshold=threshold,
         **fields,
     )
 
@@ -887,6 +931,7 @@ async def _class(
     admin: bool,
     reads: _AdminReads | None,
     docs: _Documents | None,
+    watched: Mapping[str, ScopeThreshold],
 ) -> ClassStatus:
     """One class's status: its default, and its scopes when `listed` or when it holds a
     scope's state row (`held`), in the order of `rules.listed_scopes`: memory's
@@ -895,7 +940,8 @@ async def _class(
     access mirror lists its scope `mirror` last, alone when the namespace holds neither
     (its mirrored sources' documents live in the mirror). `docs` is the documents class's
     reads, which `_status` made, and None for any other class; with it, an admin's
-    (`reads`) holds each method's refusal."""
+    (`reads`) holds each method's refusal. An admin's scopes also carry what the
+    threshold watch found of them (`watched`, by scope)."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     out = ClassStatus(
@@ -930,6 +976,7 @@ async def _class(
                     docs=whole,
                     refused=refused if not scope else {},
                     reads=reads,
+                    threshold=watched.get(scope),
                 )
             )
     if cls == "documents" and (mirrored := await _mirror_scope(org, namespace, admin=admin)):
@@ -1082,24 +1129,32 @@ async def _status(
     only: VectorClass | None = None,
     docs: _Documents | None = None,
     reads: _AdminReads | None = None,
+    watched: _Watched | None = None,
 ) -> dict[str, Any]:
     """The status of every class, each listing its scopes where the namespace holds its
     vectors or a state row of it, and `asked` whatever it holds; or of `only`, which
     lists its scopes whatever the namespace holds. While what the namespace holds
     cannot be read, every class lists its scopes. `docs` is the documents class's
-    reads, when the caller made them after its last write, and `reads` an admin's reads
-    the caller made, which no write changes. An admin's also carries the org's use of
-    the memory budget and each scope's refusals, from one read of the budget, and its use
-    of the part allowance in the graph table the namespace's index is in."""
+    reads, when the caller made them after its last write, and `reads` and `watched`
+    an admin's reads the caller made, which no write changes. An admin's also carries
+    the org's use of the memory budget and each scope's refusals, from one read of the
+    budget, its use of the part allowance in the graph table the namespace's index is
+    in, and what the threshold watch found of each scope listed, from one read of each
+    state table (`_thresholds`)."""
     classes = (only,) if only else VECTOR_CLASSES
     present = None
     if only is None:
         present = await _read("vector classes", methods.classes_present(org, namespace))
     held = await _scopes(org, namespace, classes)
+    listed = {cls: cls == asked or present is None or cls in present for cls in classes}
     if not admin:
-        reads = None
-    elif reads is None:
-        reads = await _admin_reads(org, namespace, "documents")
+        reads, watched = None, {}
+    else:
+        if reads is None:
+            reads = await _admin_reads(org, namespace, "documents")
+        if watched is None:
+            shown = [cls for cls in classes if listed[cls] or held[cls]]
+            watched = await _thresholds(org, namespace, shown)
     if docs is None and "documents" in classes:
         docs = await _documents(org, namespace)
     out = [
@@ -1108,10 +1163,11 @@ async def _status(
             namespace,
             cls,
             held=held[cls],
-            listed=cls == asked or present is None or cls in present,
+            listed=listed[cls],
             admin=admin,
             reads=reads,
             docs=docs if cls == "documents" else None,
+            watched=watched.get(cls, {}),
         )
         for cls in classes
     ]
@@ -1143,10 +1199,12 @@ async def _dry_run(
     change: methods.Switch,
     reads: _AdminReads,
     docs: _Documents | None,
+    watched: Mapping[str, ScopeThreshold],
     *,
     sets_method: bool,
 ) -> reference.DryRun:
-    """What `change` costs. The documents class (`docs`, its rows) also reads, for a
+    """What `change` costs, a graph's with what the threshold watch found of the class's
+    scopes (`watched`, by scope). The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
     built again in their place, and the TTL merge grace of the graph table the set keeps
     it in or would place it in (`_kept_table`, `_budget_table`) when its rows expire; the
@@ -1241,7 +1299,20 @@ async def _dry_run(
         scan_setting=thresholds.setting(cls),
         target_cluster_rows=settings.vector_ivf_target_cluster_rows,
     )
-    return reference.unbuilt_default(dry, change.method) if unbuilt else dry
+    if unbuilt:
+        return reference.unbuilt_default(dry, change.method)
+    return _rarely_served(dry, method, watched.get(change.scope))
+
+
+def _rarely_served(
+    dry: reference.DryRun, method: Method, found: ScopeThreshold | None
+) -> reference.DryRun:
+    """`dry`, a graph's with the warning `rarely_served` where what the threshold watch
+    last found of the scope (`found`) says most of its searches were filtered."""
+    if method != vi.HNSW or found is None:
+        return dry
+    cut = settings.vector_method_not_helping_share
+    return reference.rarely_served(dry, found.filtered_share, cut)
 
 
 def _budget_refusal(
@@ -1356,6 +1427,22 @@ async def _refuse_mirror(org: str, namespace: str, method: str | None) -> None:
         raise ValidationError(rules.MIRROR_REMEDY, reason=rules.REASON_MIRROR_REMEDY)
 
 
+async def _refuse_asked(input: VectorSearchSetInput) -> None:
+    """Refuse a set that names nothing to set, the mirror scope, a scope no set writes or
+    that its class does not take, or a fallback of a class that offers none."""
+    cls, scope = input.vector_class, input.scope
+    if input.method is None and input.fallback is None:
+        raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
+    if cls == "documents" and scope == rules.MIRROR_SCOPE:
+        await _refuse_mirror(input.org, input.namespace, input.method)
+    if read_only := rules.READ_ONLY.get((cls, scope)):
+        raise ValidationError(read_only.refusal, reason="scope_not_settable")
+    if not rules.valid_scope(cls, scope):
+        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
+    if input.fallback is not None and cls != "documents":
+        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+
+
 async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchSetOutput:
     """Set, or with `dry_run` weigh, the method of one class and scope, what a documents
     scope reads while its graph cannot serve (`fallback`), or both. The answer is the
@@ -1364,16 +1451,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     refusals and writes the `fallback` row alone, so a failed build is not queued
     again."""
     org, namespace, cls, scope = input.org, input.namespace, input.vector_class, input.scope
-    if input.method is None and input.fallback is None:
-        raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
-    if cls == "documents" and scope == rules.MIRROR_SCOPE:
-        await _refuse_mirror(org, namespace, input.method)
-    if read_only := rules.READ_ONLY.get((cls, scope)):
-        raise ValidationError(read_only.refusal, reason="scope_not_settable")
-    if not rules.valid_scope(cls, scope):
-        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
-    if input.fallback is not None and cls != "documents":
-        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+    await _refuse_asked(input)
     asked = _asked_method(input)
     spec = state_spec(cls)
     # One read of the org's state now, with sequential consistency, for the plan and the
@@ -1400,7 +1478,12 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     hnsw_docs = graph and docs is not None
     if hnsw_docs and (refusal := rules.refusal(await reads.facts(docs), method)):
         raise PreconditionFailedError(refusal, reason="not_eligible")
-    dry = await _dry_run(org, namespace, change, reads, docs, sets_method=sets_method)
+    # One read of the watch's slots serves the dry run and the status after it, which
+    # reads the asked class alone on a dry run; the set writes none of them.
+    watched = await _thresholds(org, namespace, (cls,) if input.dry_run else VECTOR_CLASSES)
+    dry = await _dry_run(
+        org, namespace, change, reads, docs, watched.get(cls, {}), sets_method=sets_method
+    )
     if input.fallback is not None and docs is not None:
         cost = await _fallback_cost(org, namespace, input.fallback, change.current, docs)
         dry = dry._replace(fallback_cost=cost)
@@ -1459,6 +1542,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
             only=cls if input.dry_run else None,
             docs=None if changed else docs,
             reads=reads,
+            watched=watched,
         )
     applied = _applied(input.method, method) if input.method is not None else []
     return VectorSearchSetOutput(**status, dry_run=_wire(dry), changed=changed, applied=applied)
