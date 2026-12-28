@@ -58,17 +58,17 @@ export interface DryRun {
 
 /** The actions whose reach lines say where memory facts follow the change, but not which
  *  spellings start or stop reading as the relation: their dry run's consequence names
- *  those. `confirmReach` leads with it, so the Use row action (`memoryFactsConfirmed`),
- *  Stop using and each one's Undo (`reachConfirmed`) say it alike. */
+ *  those. `confirmReach` puts it above the reach, so the Use row action
+ *  (`memoryFactsConfirmed`), Stop using and each one's Undo (`reachConfirmed`) say it alike. */
 const CONSEQUENCE_LEADS: ReadonlySet<ReachAction> = new Set(["use_for_memory_facts", "stop_using_for_memory_facts"]);
 
 /**
  * The confirm an org-scope write of the term `name` opens once its dry run answered: the
  * action and how many namespaces it reaches ("Hide blocks for 14 namespaces?"), and the
  * reach in the server's words (who keeps a copy, who hides it, which spellings a namespace
- * term keeps), one sentence a line, after `lead` when given, else after the dry run's
- * consequence for a memory-facts action. `where` names the scope in a label that names it
- * ("Hide in org acme"). Answers whether to write.
+ * term keeps), one sentence a line, after `lead` when given and, for a memory-facts action,
+ * the dry run's consequence. `where` names the scope in a label that names it ("Hide in org
+ * acme"). Answers whether to write.
  */
 export function confirmReach(
   name: string,
@@ -77,10 +77,12 @@ export function confirmReach(
   where = "",
   { lead, danger }: ReachLead = {},
 ): Promise<boolean> {
-  const first = lead ?? (CONSEQUENCE_LEADS.has(action) ? consequence : undefined);
+  // A caller's lead goes above the consequence rather than replacing it: a memory-facts
+  // confirm without its consequence would not say which spellings change.
+  const lines = [lead, CONSEQUENCE_LEADS.has(action) ? consequence : undefined, reachMessage(reach)];
   return confirmAction({
     title: docsCount(`ui.structure.reach_title.${action}`, reach?.namespaces ?? 0, { name }),
-    message: first ? `${first}\n${reachMessage(reach)}` : reachMessage(reach),
+    message: lines.filter(Boolean).join("\n"),
     confirmLabel: docsText(REACH_LABEL[action], { namespace: where }),
     danger,
   });

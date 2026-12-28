@@ -1,6 +1,6 @@
 /**
- * An org-scope confirm's words above its reach: a memory-facts action leads with its dry
- * run's consequence, whichever path asks, and a lead the caller gives is never dropped.
+ * An org-scope confirm's words above its reach: a memory-facts action says its dry run's
+ * consequence, whichever path asks, below any lead the caller gives, and neither is dropped.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ORG_LAYER, type Reach } from "../../api/structure";
@@ -29,10 +29,11 @@ describe("confirmReach", () => {
     expect(asked()).toBe(`${consequence}\n${lines[0]}`);
   });
 
-  // Fails if a memory-facts action drops the caller's words for the consequence.
-  it("keeps the caller's lead over the consequence", async () => {
+  // Fails if a caller's lead replaces a memory-facts action's consequence, or the
+  // consequence replaces the lead.
+  it("keeps the caller's lead above the consequence", async () => {
     await confirmReach("caused_by", { reach, consequence }, "use_for_memory_facts", "org acme", { lead: "Said." });
-    expect(asked()).toBe(`Said.\n${lines[0]}`);
+    expect(asked()).toBe(`Said.\n${consequence}\n${lines[0]}`);
   });
 
   // Fails if another action's confirm, whose reach lines say what it does, repeats the
