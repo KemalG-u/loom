@@ -351,8 +351,9 @@ model: a placement, and a boot whose cell has content namespaces, refuse an empt
 prefix label, a missing URL, and a URL set while the provider is empty. The URL is checked
 as `embedding_base_url` is, by the gateway and outbound host checks and when the embedder is
 built. Empty, content embeds with the embedding provider's prefix, the default until the
-answer-quality and cost gates pass. The chart's regional embedder serves such a model
-([content embedder](../operations/kubernetes.md#content-embedder)).
+answer-quality and cost gates pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). The chart's regional embedder
+serves such a model ([content embedder](../operations/kubernetes.md#content-embedder)).
 
 - The service batches the calls of every process and org at once, keeps no state and logs no
   input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is

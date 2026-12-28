@@ -991,7 +991,9 @@ server on a GPU, serving one open-weights embedding model over the OpenAI-compat
 embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
 `<release>-content-embedder`. It is off by default, and content then embeds with the
 embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
-answer-quality gate and the cost gate pass. A ClickHouse-only deployment reads none of it.
+answer-quality gate and the cost gate pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). A ClickHouse-only deployment
+reads none of it.
 
 ```yaml
 contentEmbedder:
