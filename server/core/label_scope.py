@@ -1551,15 +1551,22 @@ def shadow_removals_and(
     """`removals_and` for a read of several shadows of `scope`'s targets in one statement,
     which tells their rows apart by `namespace`: it leaves out each shadow's rows that
     carry a removal entry of its target the request does not hold, and while the removals
-    are unread, as `removals_and` does, every row that carries one it does not hold."""
+    are unread, as `removals_and` does, every row that carries one it does not hold. The
+    entries are looked up by the row's shadow in one term, whatever the number of shadows:
+    a term for each shadow costs every row a test of each."""
+    unheld = {
+        shadow: list(entries)
+        for shadow in sorted(set(shadows))
+        if (entries := scope.unheld.get(naming.target_of(shadow)))
+    }
     terms = []
-    for i, shadow in enumerate(sorted(set(shadows))):
-        if entries := scope.unheld.get(naming.target_of(shadow)):
-            params[f"{prefix}_s{i}"], params[f"{prefix}_u{i}"] = shadow, list(entries)
-            terms.append(
-                f"NOT (namespace = {{{prefix}_s{i}:String}}"
-                f" AND hasAny(reach_removed, {{{prefix}_u{i}:Array(String)}}))"
-            )
+    if unheld:
+        # A shadow with no entries is at index 0, whose element is the empty array.
+        params[f"{prefix}_s"], params[f"{prefix}_u"] = list(unheld), list(unheld.values())
+        terms.append(
+            f"NOT hasAny(reach_removed, arrayElement({{{prefix}_u:Array(Array(String))}},"
+            f" indexOf({{{prefix}_s:Array(String)}}, namespace)))"
+        )
     if scope.summary_unread:
         terms.append(_unread_sql(scope, params, "", prefix))
     return "".join(f" AND {t}" for t in terms)

@@ -430,7 +430,7 @@ async def test_a_count_past_its_bound_leaves_no_kept_in_a_pack_with_no_deadline(
     """A session start sends no deadline: the pack stops waiting for the count at its own
     bound and answers the sections whole, with no `kept`."""
     monkeypatch.setattr(context_pack, "_pack_memories", _no_memories)
-    monkeypatch.setattr(context_pack, "_KEPT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(context_pack, "_START_READ_TIMEOUT_S", 0.05)
 
     async def endless(org: str) -> KeptCount:
         await asyncio.Event().wait()

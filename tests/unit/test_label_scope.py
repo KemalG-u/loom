@@ -326,9 +326,10 @@ def test_the_removals_of_several_shadows_leave_out_each_shadows_own_entries() ->
     params: dict[str, Any] = {}
     sql = label_scope.shadow_removals_and(scope, ["b~derived", "a~derived", "a~derived"], params)
     assert sql == (
-        " AND NOT (namespace = {lr_s0:String} AND hasAny(reach_removed, {lr_u0:Array(String)}))"
+        " AND NOT hasAny(reach_removed, arrayElement({lr_u:Array(Array(String))},"
+        " indexOf({lr_s:Array(String)}, namespace)))"
     )
-    assert params == {"lr_s0": "a~derived", "lr_u0": ["r#0:public"]}
+    assert params == {"lr_s": ["a~derived"], "lr_u": [["r#0:public"]]}
     assert label_scope.shadow_removals_and(LabelScope(targets=("a",)), ["a~derived"], {}) == ""
     unread = replace(scope, summary_unread=True, allowed=frozenset({"r#0"}))
     sql = label_scope.shadow_removals_and(unread, ["a~derived"], params)

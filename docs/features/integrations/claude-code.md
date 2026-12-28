@@ -1970,9 +1970,9 @@ as before, and are labelled from the same run once they read it.
   revised with its windows in order. A resend the server holds again, answers 429 or marks
   `retryable: true` is kept; one that lands, is refused or may have been stored is dropped,
   and so is one held for seven days or whose session went off the record or was flagged by
-  the session rule since. At most 100 are held. A memory window is not held: its op is not idempotent, so the server
-  marks such an answer `retryable: false`, and the window's turns are sent again from the
-  transcript at the next Stop, as for any refusal.
+  the session rule since. At most 100 are held. A memory window is not held: its op is not
+  idempotent, so the server marks such an answer `retryable: false`, and the window's turns
+  are sent again from the transcript at the next Stop, as for any refusal.
 - Before every replica runs the release that labels writes, a write whose label names
   another namespace is answered 503 `rollout_incomplete`: the working-memory note is
   written again at the next Stop that changes it, and the brief and conversation flushers
@@ -1988,24 +1988,25 @@ as before, and are labelled from the same run once they read it.
 
 A write drawn from items only some readers of its namespace may open can be kept in the
 person's own scope instead, so only they read it ([per-item
-reads](../../architecture/labels.md#per-item-reads-and-attribution)). At session start, the primer's pack also
-counts the person's kept memories that they still read, whoever wrote them, a bot acting
-for them included (`kept_count` on `context.pack`, answered as `kept`). When there are any,
-one line follows the other notices, with the dashboard's Memories page, in the namespace that
-holds them when one does:
+reads](../../architecture/labels.md#per-item-reads-and-attribution)). At session start,
+the primer's pack also counts the person's kept memories that they still read, whoever
+wrote them, a bot acting for them included (`kept_count` on `context.pack`, answered as
+`kept`). When there are any, one line follows the other notices, with the dashboard's
+Memories page, in the namespace that holds them when one does:
 
 ```text
 12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev
 ```
 
-The count stops at 10,000, shown as `10,000+`. A memory whose person deleted it, that drew
-on an item whose access list no longer admits them, or that a [lapsed
+The Memories page has no filter for kept rows, so the link narrows it to that namespace
+alone. The count stops at 10,000, shown as `10,000+`. A memory whose person deleted it,
+that drew on an item whose access list no longer admits them, or that a [lapsed
 removal](../../architecture/labels.md#lapsed-removals) hides from them, is not counted. A
-count that cannot be read whole, because a grant, the label state or an item's access list
-it needs could not be read, prints no line rather than a short one. The line never goes into
-the primer, which Claude Code sends as one cached block: a count that changes would rewrite
-it every session. A server a release behind names `kept_count` in `ignored_args`, and no
-line is printed.
+count that cannot be read whole, because a grant, the label state or an item's access
+list it needs could not be read, prints no line rather than a short one. The line never
+goes into the primer, which Claude Code sends as one cached block: a count that changes
+would rewrite it every session. A server a release behind names `kept_count` in
+`ignored_args`, and no line is printed.
 
 ### Needs attention at session start
 

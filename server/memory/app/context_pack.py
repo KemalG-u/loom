@@ -621,8 +621,11 @@ def _vocabulary_dropped(st: _PackState, error: Exception) -> None:
     st.vocabulary_failed = True
 
 
-# How long the startup slot's read may take, when the request's deadline leaves more.
-_SLOT_TIMEOUT_S = 1.5  # not a setting: bounds what the slot adds to a session start
+# How long an optional read of a session start may take (the startup slot's, the count of
+# kept rows), when the request's deadline leaves more.
+# not a setting: the session-start pack sends no deadline, so this keeps either read from
+# holding the primer
+_START_READ_TIMEOUT_S = 1.5
 
 
 def _start_out_of_date(st: _PackState) -> None:
@@ -636,7 +639,7 @@ def _start_out_of_date(st: _PackState) -> None:
     tag = current_request_repo()
     if input.mode != "startup" or not input.attention_slot or not tag:
         return
-    seconds = max(0.0, min(_SLOT_TIMEOUT_S, st.sections_left()))
+    seconds = max(0.0, min(_START_READ_TIMEOUT_S, st.sections_left()))
     read = out_of_date_slot(input.org, input.namespace, repo_tag=f"repo:{tag}")
     st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
@@ -3056,17 +3059,15 @@ async def _pack_scoped_ended(st: _PackState) -> None:
 
 # The count of the caller's kept rows runs beside the sections too, under this name; it is
 # no section and renders nothing. The pack waits for it as for a section, for at most
-# `_KEPT_TIMEOUT_S`.
+# `_START_READ_TIMEOUT_S`.
 _KEPT = "kept"
-# not a setting: bounds what the count adds to a session start, whose pack sends no deadline
-_KEPT_TIMEOUT_S = 1.5
 
 
 async def _pack_kept(st: _PackState) -> None:
     """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
-    fails or runs past `_KEPT_TIMEOUT_S` is noted and leaves no count, as one the deadline
-    cuts does, and none is named in the pack's cut."""
-    async with asyncio.timeout(_KEPT_TIMEOUT_S):
+    fails or runs past `_START_READ_TIMEOUT_S` is noted and leaves no count, as one the
+    deadline cuts does, and none is named in the pack's cut."""
+    async with asyncio.timeout(_START_READ_TIMEOUT_S):
         st.kept = await kept_count(st.input.org)
 
 

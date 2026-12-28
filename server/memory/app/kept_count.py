@@ -82,13 +82,16 @@ async def kept_count(org: str) -> KeptCount:
     counted = await reads.set_row_counts(org, admitted, label=scope, cap=KEPT_COUNT_MAX)
     count = sum(counted.values())
     capped = count >= KEPT_COUNT_MAX
-    # A count stopped at its cap may not have reached every shadow that holds an admitted set.
-    held = [s for s, ids in admitted.items() if ids] if capped else counted
-    return KeptCount(count=count, capped=capped, link=_link({naming.target_of(s) for s in held}))
+    if capped:  # the count may have stopped before a shadow that holds an admitted set
+        homes = {naming.target_of(s) for s, ids in admitted.items() if ids}
+    else:
+        homes = {naming.target_of(s) for s in counted}
+    return KeptCount(count=count, capped=capped, link=_link(homes))
 
 
 def _link(homes: Collection[str]) -> str:
     """The dashboard's Memories page, in the namespace when `homes`, the namespaces that may
-    hold a counted row, name one."""
+    hold a counted row, name one. The page has no filter for kept rows, so the link narrows
+    the list no further than that namespace."""
     query = f"?{urlencode({'namespace': next(iter(homes))})}" if len(homes) == 1 else ""
     return f"{dashboard_origin()}/memories{query}"
