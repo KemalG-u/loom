@@ -97,6 +97,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.chunk_terms:delete_version_ids": "knowledge.chunk_terms",
     "server.knowledge.store.chunks:delete_versions": "erasure.fence",
     "server.knowledge.store.connected_accounts:erase": "connected_account.remove",
+    "server.knowledge.store.content_term_stats:drop_hour": "store.settled",
     "server.knowledge.store.conversations:unsave_message": "conversation.unsave",
     "server.knowledge.store.datasets:forget": "knowledge.reingest",
     "server.knowledge.store.datasets:forget_published": "knowledge.delete",

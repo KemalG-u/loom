@@ -19,7 +19,7 @@ from server.knowledge.domain.content_postings import (
     Hit,
     Posting,
     TermCount,
-    TermRange,
+    TermRead,
     full_keys,
 )
 
@@ -438,20 +438,22 @@ def readable_groups(groups: Mapping[int, Sequence[int]]) -> tuple[str, dict[str,
 
 def leg_sql(
     org_id: int,
-    ranges: Sequence[TermRange],
+    ns_ids: Sequence[int],
+    reads: Sequence[TermRead],
     idfs: Mapping[int, float],
     avgdl: float,
     readable: tuple[str, Mapping[str, Any]],
     keep: int,
 ) -> tuple[str, dict[str, Any]]:
-    """The lexical leg's statement: one key range a (namespace, term) (`TermRange`), each
-    posting kept only when `readable` (SQL over `ns_id` and `group_index`, with its
-    parameters) admits its group, scored by BM25 with the summed statistics, the best `keep`
-    chunk versions a group index. A chunk under two group indexes after a permission change
-    is two rows with one score."""
+    """The lexical leg's statement on one shard: the scope's namespaces `ns_ids` there, one
+    key range a term read (`TermRead`), each posting kept only when `readable` (SQL over
+    `ns_id` and `group_index`, with its parameters) admits its group, scored by BM25 with
+    the scope's statistics, the best `keep` chunk versions a group index. A chunk under two
+    group indexes after a permission change is two rows with one score."""
     test, test_params = readable
     params: dict[str, Any] = {
         "org_id": org_id,
+        "ns_ids": list(ns_ids),
         "terms": list(idfs),
         "idfs": [float(v) for v in idfs.values()],
         "avgdl": float(avgdl) or 1.0,
@@ -459,16 +461,20 @@ def leg_sql(
         **test_params,
     }
     clauses: list[str] = []
-    for i, r in enumerate(ranges):
-        params[f"n{i}"], params[f"t{i}"], params[f"l{i}"] = r.ns_id, r.term, r.last_level
-        head = f"ns_id = {{n{i}:UInt64}} AND term = {{t{i}:UInt64}}"
-        if r.cutoff is None:
+    for i, r in enumerate(reads):
+        params[f"t{i}"] = r.term
+        head = f"term = {{t{i}:UInt64}}"
+        if r.level is None:
+            clauses.append(f"({head})")
+            continue
+        params[f"l{i}"] = r.level
+        if r.key is None:
             clauses.append(f"({head} AND level <= {{l{i}:UInt16}})")
         else:
-            params[f"k{i}"] = r.cutoff
+            params[f"k{i}"] = r.key
             clauses.append(
                 f"({head} AND (level < {{l{i}:UInt16}} OR (level = {{l{i}:UInt16}} "
-                f"AND doc_key8 <= {{k{i}:UInt64}})))"
+                f"AND doc_key8 < {{k{i}:UInt64}})))"
             )
     idf = "transform(term, {terms:Array(UInt64)}, {idfs:Array(Float64)}, toFloat64(0))"
     score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{avgdl:Float64}")
@@ -476,7 +482,8 @@ def leg_sql(
 SELECT ns_id, doc_key8, content_version, chunk, group_index,
     any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score
 FROM postings
-WHERE org_id = {{org_id:UInt64}} AND ({" OR ".join(clauses) or "0"}) AND {test}
+WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns_ids:Array(UInt64)}}
+  AND ({" OR ".join(clauses) or "0"}) AND {test}
 GROUP BY ns_id, doc_key8, content_version, chunk, group_index
 ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index
 LIMIT {{keep:UInt32}}

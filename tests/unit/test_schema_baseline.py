@@ -601,6 +601,7 @@ def test_the_journal_files() -> None:
         "487_email_thread_shape_gate.sql",
         "488_decision_mining.sql",
         "489_capture_inbox.sql",
+        "492_content_term_stats.sql",
     ]
 
 

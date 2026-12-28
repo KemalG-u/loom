@@ -1116,6 +1116,16 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="knowledge_content_recount_behind_interval_seconds",
         max_pass_setting="knowledge_content_recount_pass_seconds",
     ),
+    # Copies the term counts content shards changed, an hour at a time, into the cell's
+    # term statistics, which the lexical leg plans from (Postgres authority: content
+    # shards).
+    _Worker(
+        "content_term_stats",
+        "server.knowledge.workers.content_term_stats",
+        None,
+        "knowledge_content_term_stats_interval_seconds",
+        runs_under="postgres",
+    ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
@@ -1685,6 +1695,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "content_recount": _picks(
         "server.knowledge.app.content_recount.recount",
         "server.knowledge.app.content_recount._marked",
+    ),
+    "content_term_stats": _picks(
+        "server.knowledge.app.content_term_stats.refresh",
+        "server.knowledge.app.content_term_stats._namespace",
     ),
     "projection_repair": _picks(
         (

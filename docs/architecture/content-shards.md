@@ -66,6 +66,7 @@ rebuilds them on its target.
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
 | `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
 | `chunk_terms`                                        | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | completion, by key                                                                                                                                       |
+| `term_changes`                                       | ReplacingMergeTree, `(…, term)`, written by a view on `term_df`                                                                      | the term statistics refresh, an hour at a time                                                                                                           |
 | `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
 | `sync_entries`                                       | ReplacingMergeTree, `(…, source_id, consumer, scope, map, entry)`                                                                    | a source's sync cursor entries, one row per map and entry                                                                                                |
 | `embed_queue`                                        | ReplacingMergeTree, `(…, doc_key, content_version, chunk, model)`                                                                    | the chunk versions waiting for a vector                                                                                                                  |
@@ -111,8 +112,9 @@ covers its originals with its other rows.
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
 its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
 by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
-30-day TTL removes an abandoned run's. Every other table is unpartitioned. No table has a
-projection.
+30-day TTL removes an abandoned run's. `term_changes` is partitioned by hour, so an hour the
+term statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
+unpartitioned. No table has a projection.
 
 `heads`, `vectors` and `chunk_terms` write compact parts (`min_bytes_for_wide_part` above
 any part they merge), so a key's check, a candidate's rescoring or its completion reads one
@@ -374,31 +376,33 @@ included: where hidden or labelled documents are many, rankings differ slightly.
 
 ## The lexical leg
 
-Each process caches each namespace's corpus row and each query term's document frequency and
-its posting counts at a few levels, on each shard for `knowledge_bm25_corpus_ttl_s`, keyed
-by the shard and the org and namespace ids (`server/knowledge/app/content_bm25.py`). The
-levels kept are a term's crossings: each level, heaviest first, where its running count of
-postings reaches a power of two, and its last level, at most 65 however many levels hold
-postings. A miss reads `term_df` with one statement per shard for every namespace of the
-search the shard holds, which sums each term's counts and returns its crossings alone. A
-search sums N, the summed length and each term's document frequency over the namespaces it
-reads and the shards that hold them, as the cell's BM25 sums each namespace's, and scores
-the postings of every shard with those sums.
+The leg plans a search once, from the scope's term statistics, and sends every shard the
+same plan (`server/knowledge/app/content_bm25.py`). The statistics come from the cell's
+rollup ([term statistics](#term-statistics)) in one statement: the corpus rows of the
+scope's slices, each a namespace's rows on one shard, and the rows of the query's terms. A
+search sums N, the summed length and each term's document frequency over those slices, as
+the cell's BM25 sums each namespace's, and scores the postings of every shard with those
+sums.
 
-For each (namespace, term) the leg reads one range of the `postings` key, sized to read
-`knowledge_content_lexical_postings_per_term` postings. At the first kept level where the
-term's running count reaches that many, when the levels before it hold fewer, the range
-reads them and, in that level, the posting keys up to a cut-off. Document keys are uniform
-hashes, so a cut-off at the share of the key space the remaining postings need, a quarter
-more as margin, reads about that many. When the levels before it hold that many or more, the
-count reached it in a level not kept, and the range reads every level before this one: the
-count at the kept level before was below that many, and no power of two lies between it and
-the count before this level, so the range reads fewer than twice as many. A term with fewer
-postings reads them all. A stale count changes only how many postings a range reads, never a
-score. A caller who can read a share of the namespace below
-`knowledge_content_lexical_widen_below_share` reads that setting over its share times as
-many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
-most.
+A term in more than `knowledge_content_lexical_df_share_cap` of the scope's counted chunks
+draws no candidates: the leg reads none of its postings, and its IDF stays in the scope's
+statistics. Each other term reads about `knowledge_content_lexical_read_margin` ×
+`knowledge_content_lexical_postings_per_term` postings across the whole scope, its best by
+level, wherever they sit. The planner sums
+the term's crossings over the slices into one curve: each slice's running count at a level
+is exact at a kept level and just before one, and log-linear between them, where the counts
+differ by less than twice. On that curve it finds the first level τ whose running count
+reaches the target, and the share q of τ's postings the levels before τ leave to read. Every
+shard then reads the term's postings at levels before τ, and at τ those whose posting key
+is below `floor(q·2^64)`: one range of the `postings` key a term. Posting keys are uniform
+hashes of the document key, so q takes the same share of every slice's postings at τ, and
+the shards' reads together are the scope's best postings of the term in (level, key) order.
+A namespace whose postings weigh more keeps its share, as a split of the budget by each
+shard's document frequency would not. A term with no more postings than the target is read
+whole. A stale count changes only how many postings a read takes, never a score.
+
+A caller who can read a share f of the scope reads 1/f times as many, at most
+`knowledge_content_lexical_widen_max` times; a share not estimated reads the most.
 
 The statement keeps each posting whose access-group index is among the caller's readable
 groups of its namespace, sums its BM25 terms per chunk version and group index, and keeps
@@ -407,6 +411,38 @@ under two group indexes until the old group's postings are deleted: a caller who
 gets it twice with one score, and the coordinator keeps one
 (`content_postings.one_per_chunk`). Postings are not masked: the page's head check refuses a
 row whose version ended or whose group is not its head's.
+
+## Term statistics
+
+`loom.content_term_stats`, on the cell's ClickHouse and never on a shard, holds each slice's
+corpus row and term counts: per (org id, term, namespace id, shard), the term's counted
+chunks, its postings and its crossings, as `term_df` sums them (`STATS_SQL` in
+`server/knowledge/store/content_postings.py`). It holds term ids and counts, no text, and
+carries the org and namespace names, so an org's deletion takes its rows and a namespace's
+erasure deletes them (`term_aggregates.delete`). It is not partitioned by org: a partition
+per org holds parts no merge joins with another org's
+([partitioning](clickhouse.md#partitioning-and-ttl)), and a read leads its key with the org
+id either way.
+
+Each shard's materialized view on `term_df` writes every term an insert counts into
+`term_changes`, by the hour the insert landed in, so the recount and a move's rebuild feed
+it as a writer does. The `content_term_stats` worker runs under the Postgres authority every
+`knowledge_content_term_stats_interval_seconds`
+(`server/knowledge/app/content_term_stats.py`). For each shard it reads the hours that ended
+`knowledge_content_term_stats_settle_s` ago, oldest first, and for each namespace changed in
+one whose `placement` row is `active` it rewrites the rows of its changed terms from
+`term_df`, a page at a time, and then its corpus row; a term `term_df` no longer counts is
+written as zero. Once every namespace of the hour is written it drops the hour's partition.
+A namespace whose org takes no work keeps its hour for a later pass. A rewrite reads the
+current counts, so a pass cut short, or a term changed again in a later hour, writes the
+same row again.
+
+A slice's stamp is the write time of its corpus row, which the refresh writes after the
+slice's terms. A process keeps each scope's merged statistics, keyed by the org and its
+slices, at the stamps it read, and serves them for `knowledge_bm25_corpus_ttl_s` after
+that read. A read that finds the same stamps adds its terms to the entry; one that finds
+another replaces it. The cache only spares reads: a miss, or a term the entry lacks, reads
+the rollup.
 
 ## The daily recount
 
@@ -518,4 +554,5 @@ The shard tables are named `content.<table>` in the registries:
   deletes from in its rule.
 - The fault gate's census (`scripts/gates/testsupport/fault_gate/census.py`) names each
   table no fault case covers yet with the change whose cases will; the recount's case covers
-  `postings` and `term_df`.
+  `postings` and `term_df`, and the term statistics refresh's row gives the reason
+  `term_changes` needs no case.

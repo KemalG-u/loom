@@ -1103,6 +1103,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.idempotency",
                 "loom.instance_transfers",
                 "loom.erasure_hold_waits",
+                "content.term_changes",
                 "pg:loom.idempotency",
                 "pg:loom.jobs",
                 "pg:loom.task_outbox",

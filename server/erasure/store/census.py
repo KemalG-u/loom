@@ -135,6 +135,7 @@ from server.erasure.store.steps_item_links import (
 )
 from server.erasure.store.steps_labels import LABEL_SET_USER
 from server.erasure.store.steps_memory import (
+    CONTENT_TERM_STATS_TABLE,
     PRINCIPAL_TABLES,
     SESSION_OUTCOME_TABLES,
     TERM_AGGREGATE_TABLES,
@@ -1479,6 +1480,8 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     # predicate: the uploader is in the cell's upload records, as for `loom.document_blobs`.
     _content_row("document_blobs", None),
     *(_content_row(t, None) for t in ("term_df", "vector_centres", "access_principal_groups")),
+    # The terms each hour's count inserts changed, which the term statistics refresh reads.
+    _content_row("term_changes", None),
     *(_content_row(t, None) for t in ("access_groups", "access_members")),
     *(_content_row(t, UID) for t in ("sync_entries", "embed_queue", "held_keys")),
     # A namespace's drop keeps its `placement` row, `dropped` with its names cleared, so its
@@ -1611,7 +1614,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
     # The spelling counts are a census row; the other aggregates are not.
-    "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
+    "term_aggregates.delete": (
+        *(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
+        CONTENT_TERM_STATS_TABLE,
+    ),
     "code_index.purge": ("loom.code_term_df", "loom.code_repo_audience"),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text); dropped
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
