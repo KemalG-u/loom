@@ -42721,6 +42721,8 @@ pub struct ConnectionEntry {
     #[serde(default = "default_connection_entry_scopes")]
     pub scopes: Vec<String>,
     pub connect_url: String,
+    #[serde(default = "default_connection_entry_covered")]
+    pub covered: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76021,6 +76023,31 @@ pub struct TierCheckView {
     pub r#override: Option<TierOverrideView>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWarningCode {
+    #[serde(rename = "already_registered")]
+    AlreadyRegistered,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceRegistration {
+    pub namespace: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWarning {
+    pub code: KnowledgeSourceWarningCode,
+    pub message: String,
+    #[serde(default = "default_knowledge_source_warning_registrations")]
+    pub registrations: Vec<KnowledgeSourceRegistration>,
+    #[serde(default = "default_knowledge_source_warning_hidden")]
+    pub hidden: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddOutput {
@@ -76071,6 +76098,8 @@ pub struct KnowledgeSourceAddOutput {
     pub applied: Vec<Applied>,
     #[serde(default = "default_knowledge_source_add_output_mining_origin")]
     pub mining_origin: String,
+    #[serde(default = "default_knowledge_source_add_output_warnings")]
+    pub warnings: Vec<KnowledgeSourceWarning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78910,6 +78939,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub duplicate_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -78957,6 +78992,7 @@ impl KnowledgeSourceAddInput {
             profile: None,
             tier: None,
             tier_override_reason: None,
+            duplicate_reason: None,
             dry_run: None,
             include_per_item: None,
         }
@@ -79201,6 +79237,14 @@ impl KnowledgeSourceAddInput {
     }
     pub fn tier_override_reason_null(mut self) -> Self {
         self.tier_override_reason = Some(None);
+        self
+    }
+    pub fn duplicate_reason(mut self, duplicate_reason: impl Into<String>) -> Self {
+        self.duplicate_reason = Some(Some(duplicate_reason.into()));
+        self
+    }
+    pub fn duplicate_reason_null(mut self) -> Self {
+        self.duplicate_reason = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -80489,6 +80533,17 @@ pub struct KnowledgeSourceDocument {
     pub item_time: String,
     #[serde(default = "default_knowledge_source_document_time_precision")]
     pub time_precision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceOverlap {
+    #[serde(default = "default_knowledge_source_overlap_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_knowledge_source_overlap_name")]
+    pub name: String,
+    #[serde(default = "default_knowledge_source_overlap_items")]
+    pub items: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82030,6 +82085,12 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents: Vec<KnowledgeSourceDocument>,
     #[serde(default = "default_knowledge_source_inspect_output_access_rule")]
     pub access_rule: Option<KnowledgeSourceAccessRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_covered")]
+    pub covered: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_overlaps")]
+    pub overlaps: Option<Vec<KnowledgeSourceOverlap>>,
+    #[serde(default = "default_knowledge_source_inspect_output_duplicate_reason")]
+    pub duplicate_reason: String,
     #[serde(default = "default_knowledge_source_inspect_output_permission_evidence")]
     pub permission_evidence: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker_subject")]
@@ -86162,6 +86223,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub duplicate_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub mailboxes: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -86263,6 +86330,7 @@ impl KnowledgeSourceUpdateInput {
             group_evidence: None,
             preview_sha256: None,
             recheck_after_s: None,
+            duplicate_reason: None,
             mailboxes: None,
             mailbox_attestations: None,
             mailbox_credential_ack: None,
@@ -86634,6 +86702,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn recheck_after_s_null(mut self) -> Self {
         self.recheck_after_s = Some(None);
+        self
+    }
+    pub fn duplicate_reason(mut self, duplicate_reason: impl Into<String>) -> Self {
+        self.duplicate_reason = Some(Some(duplicate_reason.into()));
+        self
+    }
+    pub fn duplicate_reason_null(mut self) -> Self {
+        self.duplicate_reason = Some(None);
         self
     }
     pub fn mailboxes(mut self, mailboxes: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -177828,6 +177904,9 @@ fn default_connection_entry_account_email() -> Option<String> {
 fn default_connection_entry_scopes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_connection_entry_covered() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_content_screen_output_spans() -> Vec<ScreenSpan> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -183239,6 +183318,15 @@ fn default_knowledge_source_add_output_applied() -> Vec<Applied> {
 fn default_knowledge_source_add_output_mining_origin() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_warning_registrations() -> Vec<KnowledgeSourceRegistration> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_warning_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_add_output_warnings() -> Vec<KnowledgeSourceWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -184051,6 +184139,24 @@ fn default_knowledge_source_inspect_output_documents() -> Vec<KnowledgeSourceDoc
 }
 fn default_knowledge_source_inspect_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_covered() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_overlap_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_overlap_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_overlap_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_overlaps() -> Option<Vec<KnowledgeSourceOverlap>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_duplicate_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_permission_evidence() -> String {
     serde_json::from_str("\"\"").expect("schema default")
