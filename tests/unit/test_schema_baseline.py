@@ -602,7 +602,7 @@ def test_the_journal_files() -> None:
         "488_decision_mining.sql",
         "489_capture_inbox.sql",
         "490_decision_mining_spend.sql",
-        "490_org_move_readers.sql",
+        "491_org_move_readers.sql",
     ]
 
 
