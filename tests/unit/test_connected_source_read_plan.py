@@ -11,7 +11,7 @@ import pytest
 
 from server.auth.context import current_auth_var
 from server.auth.reader_identity import ReaderIdentity
-from server.core import request_work
+from server.core import grant_cache, request_work
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
@@ -85,13 +85,11 @@ class _World(_AuthorityWorld):
         return await super().query_all(query, params, **kw)
 
     async def query_one(self, query: str, params: dict[str, Any], **kw: Any):
+        if query == grant_cache._SPELLINGS and params["sub"] in {"reader", "reader@example.com"}:
+            return {"held": ["reader", "reader@example.com"], "capping": []}
         if "AS grants" in query and params["sub"] in {"reader", "reader@example.com"}:
             assert params["org"] == "team"
-            return {
-                "grants": [("shared-space", grant_rank("viewer"), [])],
-                "spellings": ["reader", "reader@example.com"],
-                "held": ["reader", "reader@example.com"],
-            }
+            return {"grants": [("shared-space", grant_rank("viewer"), [])], "expires_at": None}
         if "SELECT role FROM loom.namespace_grants" in query and "reader" in params["subs"]:
             assert params["org"] == "team" and params["ns"] == "shared-space"
             return {"role": "viewer"}

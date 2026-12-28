@@ -33,8 +33,7 @@ async def test_clickhouse_folds_the_classes_of_the_held_live_grants(
                 ("sales", 2, []),
                 ("old", 0, []),
             ],
-            "spellings": ["sa:ci"],
-            "held": ["sa:ci"],
+            "expires_at": None,
         }
     )
     monkeypatch.setattr(pg, "enabled", lambda: False)

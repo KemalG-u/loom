@@ -164,14 +164,13 @@ class _World:
 
     async def query_one(self, query: str, params: dict[str, Any], **_kw: Any):
         assert params["org"] == "team"
+        if query == grant_cache._SPELLINGS:
+            assert params["sub"] in ("person", "person@example.com")
+            return {"held": ["person", "person@example.com"], "capping": []}
         if "AS grants" in query:
             assert params["sub"] in ("person", "person@example.com")
             rank = grant_rank(self.grant.name.lower()) if self.grant else 0
-            return {
-                "grants": [("shared-space", rank, [])],
-                "spellings": ["person", "person@example.com"],
-                "held": ["person", "person@example.com"],
-            }
+            return {"grants": [("shared-space", rank, [])], "expires_at": None}
         if "SELECT role FROM loom.namespace_grants" in query:
             assert params["ns"] == "shared-space" and "person" in params["subs"]
             return {"role": self.grant.name.lower()} if self.grant else None

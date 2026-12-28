@@ -18,6 +18,7 @@ import pytest
 from server.auth.authz import check_authorized
 from server.auth.context import resolve_my_namespaces, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import grant_cache
 from server.operations.base import Role
 
 ORG, TEAM, SA, CREATOR = "o", "team", "sa:agent-box-1", "alice"
@@ -65,6 +66,8 @@ class _CH:
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         params = params or {}
+        if sql == grant_cache._SPELLINGS:  # a person's spellings: theirs alone
+            return [{"held": [params["sub"]], "capping": []}]
         if "service_accounts" in sql:
             if params.get("sub") != SA:
                 return []
@@ -82,7 +85,7 @@ class _CH:
             ]
         if "groupArray((namespace, rank, classes))" in sql:  # the grant map (`grant_cache`)
             grants = [(TEAM, 1, [])] if params.get("sub") == CREATOR else []
-            return [{"grants": grants, "spellings": [params.get("sub")]}]
+            return [{"grants": grants, "expires_at": None}]
         if "namespace_grants" in sql:
             if params.get("ns") not in (None, TEAM):
                 return []

@@ -15,6 +15,7 @@ import pytest
 
 from server.auth.context import resolve_my_namespaces, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import grant_cache
 from server.operations.base import Role
 
 # The gate reads the grant maps from the fake below.
@@ -32,10 +33,12 @@ class _FakeCH:
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         subs = [params["sub"]] if params.get("sub") else list(params.get("subs") or [])
+        if sql == grant_cache._SPELLINGS:  # a person's spellings: theirs alone
+            return [{"held": subs, "capping": []}]
         if "groupArray((namespace, rank, classes))" in sql:
             # The grant map the gate reads (`grant_cache`): alice writes hers.
             grants = [(ns, 2, []) for ns in self._creator_grants] if "alice" in subs else []
-            return [{"grants": grants, "spellings": subs}]
+            return [{"grants": grants, "expires_at": None}]
         if "service_accounts" in sql:
             if self._sa_row is None:
                 return []

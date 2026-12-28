@@ -65,10 +65,12 @@ class _CH:
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
+        if sql == grant_cache._SPELLINGS:  # a person's spellings, read before the grants
+            return {"held": self.spellings or [(params or {})["sub"]], "capping": []}
         if "groupArray((namespace, rank, classes))" in sql:  # the cap's grant read
             self.grant_reads += 1
             grants = [(ns, grant_rank(self._live(ns)), []) for ns in self.grants]
-            return {"grants": grants, "spellings": self.spellings or [(params or {})["sub"]]}
+            return {"grants": grants, "expires_at": None}
         # The exact-subject grant read, which misses a grant held under another case.
         self.exact_reads += 1
         return None
@@ -196,15 +198,16 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
 
     monkeypatch.setattr(ch, "query_one", _recording)
     asyncio.run(grant_cache.grant_map(ORG, "Alice@X.io"))
-    ((sql, params),) = seen
-    assert "loom.namespaces" in sql, "every spelling of the registry"
-    assert sql.count("LIMIT") == 1 and "LIMIT {aliases:UInt32}" in sql, (
+    (spellings, params), (grants, _) = seen
+    assert "loom.namespaces" in spellings, "every spelling of the registry"
+    assert spellings.count("LIMIT") == 1 and "LIMIT {aliases:UInt32}" in spellings, (
         "every account spelling, none cut off; only the verified aliases read is bounded"
     )
-    assert "released_aliases" in sql, (
+    assert "released_aliases" in spellings, (
         "released accounts tie too (tests/integration/test_grant_cache_spellings.py)"
     )
-    assert params["sub"] == "alice@x.io" and params["human"] is True
+    assert "LIMIT" not in grants, "every grant row of the spellings"
+    assert params["sub"] == "alice@x.io"
 
 
 def test_a_grant_held_under_another_case_admits_up_to_it(ch: _CH) -> None:
@@ -386,7 +389,8 @@ def test_a_stale_exact_grant_read_does_not_loosen_the_cap(
     read = ch.query_one
 
     async def _stale(sql: str, params: dict[str, Any] | None = None) -> dict | None:
-        if "groupArray((namespace, rank, classes))" in sql:
+        # The grant map's reads answer as the cap reads them.
+        if sql == grant_cache._SPELLINGS or "groupArray((namespace, rank, classes))" in sql:
             return await read(sql, params)
         return {"role": "writer"}  # a replica that has not seen the revoke
 

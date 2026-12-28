@@ -373,6 +373,10 @@ class _SettingsRecorder:
         self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
     ) -> dict[str, Any]:
         self._record(sql, settings)
+        if sql == grant_cache._SPELLINGS:  # a person's spellings: theirs alone
+            return {"held": [params["sub"]], "capping": []}
+        if "groupArray((namespace, rank, classes))" in sql:  # and the grants under them
+            return {"grants": [], "expires_at": None}
         return _Counts()
 
     async def execute(

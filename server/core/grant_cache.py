@@ -61,7 +61,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import readiness
+from server.core import ch_params, readiness
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
@@ -837,47 +837,50 @@ def _grants_unread() -> BackendUnavailableError:
 
 
 async def _read(org: str, subject: str) -> GrantMap:
-    """One read: the subject's rows under every spelling the directory ties to it
-    (`server.auth.aliases`), folded per namespace. Only the spelling itself and its active
-    account's pair, when the account's email is verified (`held`), set the rank there. An
-    unverified pair (a self-signup's email, which anyone could have typed), its deactivated
-    account's pair, and the spellings a release kept (`released_aliases`, never the row's
-    current owner), still tie it at rank 0 (`capping`): their rows may be the revocations
-    that cap, never a grant that admits. The person of each held account also holds the
-    verified aliases that tie them (`GrantMap`), so a row stored under such an address
-    before its proof sets the rank as one under the login handle does. One row: the
-    namespaces' ranks, and every spelling read, for `invalidate`. The `held` it returns is
-    the statement's less an address that spells another subject (`account_address_refusal`).
-    Under Postgres it reads the registry's, the links', the aliases' and the grants' heads
-    (`_read_in_postgres`); a subject of one spelling (an agent, a service account, a group)
-    has no ties to read, nor has the public principal. A row under a tied `public` ranks 0
-    for anyone but the public principal: that row is its grant, which opens a collection to
-    every caller (`sharing`), never this subject's."""
+    """The subject's rows under every spelling the directory ties to it
+    (`server.auth.aliases`), folded per namespace into a `GrantMap`, which states the
+    spellings a subject holds. A held spelling sets the rank. An unverified pair (a
+    self-signup's email, which anyone could have typed), a deactivated account's pair and
+    the spellings a release kept (`released_aliases`, never the row's current owner) tie
+    it at rank 0 (`capping`): their rows may be the revocations that cap, never a grant
+    that admits. A row under a tied `public` ranks 0 for anyone but the public principal:
+    that row is its grant, which opens a collection to every caller (`sharing`), never
+    this subject's.
+
+    Under ClickHouse-only a person's spellings are read first (`_SPELLINGS`), then the rows
+    under them (`_GRANTS`); a subject of one spelling (an agent, a service account, a
+    group) and the public principal have no ties to read and send `_GRANTS` alone. Under
+    Postgres one statement reads both (`_read_in_postgres`)."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
     human = has_aliases(subject) and not is_public(subject)
     if pg.enabled():
         return await _read_in_postgres(org, subject, human)
+    held, capping = [subject], []
     with own_write_reads():
+        if human:
+            tied = await get_client().query_one(
+                _SPELLINGS, params={"org": org, "sub": subject, "aliases": _alias_limit()}
+            )
+            if tied is None:  # the statement always answers one row
+                raise _grants_unread()
+            held, capping = list(tied["held"]), list(tied["capping"])
+        held_in, held_params = ch_params.one_of("lower(subject)", held, "held")
+        capping_in, capping_params = ch_params.one_of("lower(subject)", capping, "capping")
         row = await get_client().query_one(
-            _TIES_AND_RANKS,
-            params={
-                "org": org,
-                "sub": subject,
-                "human": human,
-                "public": PUBLIC,
-                "aliases": _alias_limit(),
-            },
+            _GRANTS.replace("{held_in}", held_in).replace("{capping_in}", capping_in),
+            params={"org": org, "sub": subject, "public": PUBLIC, **held_params, **capping_params},
         )
-    row = row or {}
-    grants = row.get("grants") or []
+    if row is None:  # the statement always answers one row
+        raise _grants_unread()
+    grants = row["grants"]
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank, _ in grants},
-        spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
-        held=_held([str(s) for s in row.get("held") or [subject]]),
+        spellings=frozenset([*held, *capping]),
+        held=_held(held),
         classes={str(ns): frozenset(map(str, c)) for ns, _, c in grants if c},
-        expires_at=as_aware_utc(row.get("expires_at")),
+        expires_at=as_aware_utc(row["expires_at"]),
     )
 
 
@@ -889,8 +892,7 @@ def _held(read: list[str]) -> tuple[str, ...]:
 
 
 async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
-    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_TIES_AND_RANKS` is
-    ClickHouse-only's."""
+    """`_read` under Postgres: one statement (`_pg_read_sql`)."""
     from server.core import pg
 
     rows = await pg.fetch_rows(_pg_read_sql(), org, subject, human, PUBLIC, _alias_limit())
@@ -1010,11 +1012,13 @@ FROM tied AS t, LATERAL (
 ) AS g"""
 
 
-# The grant map's read under ClickHouse-only: the spellings that tie to the subject
-# (`ties`), from the registry beside `loom.sso_links`, with the persons of its held accounts
-# (`ties.3`) and the verified aliases that tie them (`aliased`, by the rule `GrantMap`
-# states), then its rows folded per namespace.
-_TIES = """
+# A person's spellings under ClickHouse-only: those that tie to the subject (`ties`), from
+# the registry beside `loom.sso_links`, with the persons of its held accounts (`ties.3`) and
+# the verified aliases that tie them (`aliased`, by the rule `GrantMap` states). `_GRANTS`
+# takes its `held` and `capping` as parameters: the analyzer resolves an aliased scalar
+# subquery again at each use of the alias.
+_SPELLINGS = (
+    """
             WITH (
                 SELECT (
                     arrayFlatten(groupArrayIf(pair, own AND live AND verified)),
@@ -1033,7 +1037,7 @@ _TIES = """
                            active AS live,
                            {verified} AS verified
                     FROM loom.namespaces FINAL
-                    WHERE {human:Bool} AND org = {org:String}
+                    WHERE org = {org:String}
                       AND ((contact_email != ''
                             AND has([lower(owner_email), lower(contact_email)], {sub:String}))
                            OR has(released_aliases, {sub:String}))
@@ -1063,17 +1067,19 @@ _TIES = """
             ) AS holders,
             arrayMap(p -> p.2, arrayFilter(
                 p -> NOT arrayExists(h -> h.2 = p.2 AND h.1 != p.1, holders), proved
-            )) AS aliased,
-            arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
-            ties.2 AS capping
-"""
-_TIES_AND_RANKS = (
-    (
-        _TIES
-        + """            SELECT groupArray((namespace, rank, classes)) AS grants,
-                   arrayConcat(held, capping) AS spellings,
-                   held,
-                   min(ends) AS expires_at
+            )) AS aliased
+            SELECT arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
+                   ties.2 AS capping
+""".replace("{verified}", VERIFIED_EMAIL_SQL)
+    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
+    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
+)
+# The subject's rows under ClickHouse-only, folded per namespace: a row under one of the
+# `held` spellings sets the rank, one under `capping` only caps. Each list is a
+# `ch_params.one_of` term (`{held_in}`, `{capping_in}`): the ties are read uncut, so a list
+# may need more than one parameter.
+_GRANTS = """
+            SELECT groupArray((namespace, rank, classes)) AS grants, min(ends) AS expires_at
             FROM (
                 SELECT namespace,
                        max(if(admits, {rank}, 0)) AS rank,
@@ -1081,20 +1087,12 @@ _TIES_AND_RANKS = (
                        minIf(expires_at, admits) AS ends
                 FROM (
                     SELECT namespace, role, field_classes, expires_at,
-                           {live} AND has(held, lower(subject))
+                           {live} AND {held_in}
                                AND (lower(subject) != {public:String}
                                     OR {sub:String} = {public:String}) AS admits
                     FROM loom.namespace_grants FINAL
-                    WHERE org = {org:String}
-                      AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                    WHERE org = {org:String} AND ({held_in} OR {capping_in})
                 )
                 GROUP BY namespace
             )
-            """
-    )
-    .replace("{live}", LIVE_GRANT)
-    .replace("{rank}", GRANT_RANK_SQL)
-    .replace("{verified}", VERIFIED_EMAIL_SQL)
-    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
-    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
-)
+            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL)
