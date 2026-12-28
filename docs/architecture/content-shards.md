@@ -306,7 +306,8 @@ when the setting is empty, the width a 1,024-dimension prefix passed on five BEI
 of another model, or wider than `embedding_dim`, is refused by a placement and by a boot
 whose cell has content namespaces. A search over memories and documents embeds its query
 once and cuts the document query from the same vector (`server/embedding/content.py`).
-Memories keep the full width; no float copy of a content vector is kept.
+Memories keep the full width; no float copy of a content vector is kept. A deployment may
+embed content with a model of its own ([the content embedder](#the-content-embedder)).
 
 A chunk version's vector under a model is one `vectors` row
 (`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
@@ -338,6 +339,30 @@ model, so the read selects granules only in the parts that hold that version and
 document's rows. It matches them in process against the digests of the new chunks' inputs
 under the live version's key. A match is written for the new version with its digest under
 the new version's key and the new chunk's hidden flag and passage; the rest are queued.
+
+## The content embedder
+
+`content_embedding_provider` `compatible` sends content embedding to the OpenAI-compatible
+endpoint at `content_embedding_base_url`, with `LOOM_CONTENT_EMBEDDING_API_KEY` when set,
+through the client of any compatible endpoint (`server/embedding/compatible.py`).
+`content_embedding_model` then names the endpoint's model, which answers at its native 1,024
+dimensions. Content embedding reads both only under the Postgres authority, with the content
+model: a placement, and a boot whose cell has content namespaces, refuse an empty model, a
+prefix label, a missing URL, and a URL set while the provider is empty. The URL is checked
+as `embedding_base_url` is, by the gateway and outbound host checks and when the embedder is
+built. Empty, content embeds with the embedding provider's prefix, the default until the
+answer-quality and cost gates pass. The chart's regional embedder serves such a model
+([content embedder](../operations/kubernetes.md#content-embedder)).
+
+- The service batches the calls of every process and org at once, keeps no state and logs no
+  input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is
+  served a vector another org's call cached, or learns that another embedded the same text.
+- A search over memories and documents sends its two embeds at once: the embedding
+  provider's for memories and the endpoint's for documents. Each client counts its wait as
+  provider time, and overlapping waits count once, apart from Loom's own time.
+- The endpoint down answers `PROVIDER_UNAVAILABLE` after the retries of
+  `embedding_retry_total_s`, or `RETRY_BUDGET_EXHAUSTED`, its kind, once the process's
+  retries pass their share (`upstream_retry_budget_ratio`); nothing is cached.
 
 ## A change of model
 
