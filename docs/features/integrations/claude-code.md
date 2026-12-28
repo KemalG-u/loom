@@ -2002,11 +2002,15 @@ The Memories page has no filter for kept rows, so the link narrows it to that na
 alone. The count stops at 10,000, shown as `10,000+`. A memory whose person deleted it,
 that drew on an item whose access list no longer admits them, or that a [lapsed
 removal](../../architecture/labels.md#lapsed-removals) hides from them, is not counted. A
-count that cannot be read whole, because a grant, the label state or an item's access
-list it needs could not be read, prints no line rather than a short one. The line never
-goes into the primer, which Claude Code sends as one cached block: a count that changes
-would rewrite it every session. A server a release behind names `kept_count` in
-`ignored_args`, and no line is printed.
+count that cannot be read whole prints no line rather than a short one: when a grant, the
+label state or an item's access list it needs could not be read, or the count takes more
+than 1.5 seconds. Nor is a line printed, at any session start, while more than 50,000 of
+the org's label sets hold the person's [kept
+entry](../../architecture/labels.md#kept-versions-and-sharing), or more than 1,000 of them
+sit in the derived namespace of one namespace they read. The line never goes into the
+primer, which Claude Code sends as one cached block: a count that changes would rewrite
+it every session. A server a release behind names `kept_count` in `ignored_args`, and no
+line is printed.
 
 ### Needs attention at session start
 

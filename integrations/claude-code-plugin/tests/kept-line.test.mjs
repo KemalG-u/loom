@@ -42,8 +42,10 @@ test("one line for one row and for many, 10,000+ once the count stopped, none fo
     /: http:\/\/127\.0\.0\.1:7777\/memories$/,
   );
   assert.match(keptLine({ count: 2, link: "javascript:alert(1)" }), /may open$/);
-  // Every session-start pack asks for the count.
-  assert.equal(startPackBody({ org: "o", namespace: "n", agent: "a", project: "p" }, {}, { env: {} }).kept_count, true);
+  // A session-start pack asks for the count; one asked again for another branch does not.
+  const scope = { org: "o", namespace: "n", agent: "a", project: "p" };
+  assert.equal(startPackBody(scope, {}, { env: {} }).kept_count, true);
+  assert.ok(!("kept_count" in startPackBody(scope, {}, { env: {}, keptCount: false })));
 });
 
 test("the line follows the other notices, and the primer is the same with it or without", () => {

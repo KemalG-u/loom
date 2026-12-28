@@ -522,11 +522,13 @@ SessionStart's detached `loom-instructions offer-refresh`
   earlier run again, and the link is refused as `parent_is_self`.
 - **Kept memories.** The SessionStart pack asks for the count of the person's
   rows kept in their own scope because they drew on items only some readers
-  may open (`kept_count`). A count above 0 is one line after the other
-  notices, with the dashboard's Memories page, or, where the host shows no
-  notice, the last line after the primer, as a `Tell the user once:` line;
-  never inside the primer, which the host caches (`keptLine` in
-  `lib/session-start.mjs`). A count the server cannot read whole prints none.
+  may open (`kept_count`). The pack asked again where the bookmark names
+  another branch asks for none and keeps the first answer's count. A count
+  above 0 is one line after the other notices, with the dashboard's Memories
+  page, or, where the host shows no notice, the last line after the primer, as
+  a `Tell the user once:` line; never inside the primer, which the host caches
+  (`keptLine` in `lib/session-start.mjs`). A count the server cannot read
+  whole prints none.
 - **The MCP endpoint.** When `server_url` names another `include_per_item`
   than `automatic_per_item`, or none while the option is not `own`, the
   SessionStart primer says so (`endpointPerItemNotice`): the plugin cannot

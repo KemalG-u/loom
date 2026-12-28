@@ -784,10 +784,12 @@ function settledWithin(promise, ms) {
 /** The session-start pack, as postBoundedResult answers it. A new or cleared
  *  conversation in a checkout on another branch than the project's bookmark
  *  names is not that note's session: the pack is asked again without it, and
- *  the first answer stands when the second fails. Such a conversation has had
- *  no prompt, so where the prompt recall follows (`recallFollows`) the pack
- *  runs no search and lists the pinned and newest memories; a continued one
- *  keeps the search, since under `first` its recall may be spent. */
+ *  the first answer stands when the second fails. The second asks for no kept
+ *  count, which no bookmark changes, and carries the first's. Such a
+ *  conversation has had no prompt, so where the prompt recall follows
+ *  (`recallFollows`) the pack runs no search and lists the pinned and newest
+ *  memories; a continued one keeps the search, since under `first` its recall
+ *  may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
@@ -808,7 +810,15 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const ask = (bookmark) =>
     postBoundedResult(
       "context.pack",
-      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince, attentionSlot }),
+      startPackBody(scope, payload, {
+        tokenBudget,
+        runId,
+        bookmark,
+        recallAhead,
+        endedSince,
+        attentionSlot,
+        keptCount: bookmark,
+      }),
       {
         token,
         serverUrl,
@@ -824,7 +834,8 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const here = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
   if (!here || here === noted) return first;
   const second = await ask(false);
-  return okBody(second) ? second : first;
+  const body = okBody(second);
+  return body ? { ...second, body: { ...body, kept: okBody(first).kept } } : first;
 }
 
 /** The Record conversations switch for this scope and whether the token

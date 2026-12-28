@@ -6,6 +6,7 @@ as the request's reads."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -13,13 +14,14 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, reach
+from server.auth import authz, fail_closed, namespace_labels, reach
 from server.core import ch, grant_cache, label_scope, per_item_scope, pg, request_work
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.api.models_context import ContextPackInput, KeptCount
 from server.memory.app import context_pack, kept_count, labels
 from server.memory.app.context_pack import handle_context_pack
 from server.memory.store import reads as memory_reads
+from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG = "acme"
@@ -258,8 +260,46 @@ async def test_a_count_that_would_be_short_raises(
     }
     reads = _Reads(monkeypatch, **(world | short))
 
-    with pytest.raises(namespace_labels.LabelStateUnavailable):
+    past = "sets" in short
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as raised:
         await kept_count.kept_count(ORG)
+    assert isinstance(raised.value, namespace_labels.LabelSetsPastBound) is past
+    assert reads.counted == []
+
+
+async def test_a_check_the_count_could_not_verify_refuses_it_and_marks_nothing_of_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An item or grant check the count's scope could not verify, in a read nested in it
+    too, refuses the count, and marks neither the request's answer unverified, which would
+    record it as the server's fault and leave other reads of the request with no labelled
+    row, nor a read around the count."""
+    reads = _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3})},
+        admitted={"eng~derived": (3,)},
+        live={"eng~derived": 1},
+    )
+    loaded = reads._scope
+
+    async def unverified() -> None:
+        fail_closed.note_answered_unverified()
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        assert (await fail_closed.noting_unverified(unverified()))[1]
+        return await loaded(org, targets)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+    async def count() -> None:
+        with pytest.raises(namespace_labels.LabelStateUnavailable):
+            await kept_count.kept_count(ORG)
+
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        _, heard = await fail_closed.noting_unverified(count())
+
+    assert (heard, bag.answered_unverified) == (False, False)
     assert reads.counted == []
 
 
@@ -444,6 +484,28 @@ async def test_a_count_past_its_bound_leaves_no_kept_in_a_pack_with_no_deadline(
     assert (out.partial, out.partial_reason) == (False, "")
 
 
+async def test_a_count_past_a_bound_on_the_persons_sets_is_noted_and_not_warned_of(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A count past a bound on the person's label sets refuses again at each of their
+    session starts: the pack answers no `kept` and says why, and logs no warning."""
+    monkeypatch.setattr(context_pack, "_pack_memories", _no_memories)
+
+    async def past(org: str) -> KeptCount:
+        raise namespace_labels.LabelSetsPastBound("More label sets than one read loads.")
+
+    monkeypatch.setattr(context_pack, "kept_count", past)
+
+    with caplog.at_level(logging.DEBUG), degradations.scoped():
+        out = await handle_context_pack(_pack(kept_count=True))
+        notes = degradations.current()
+
+    assert out.kept is None
+    assert (out.partial, out.partial_reason) == (False, "")
+    assert [n for n in notes if n.startswith("context.pack: kept_dropped")], notes
+    assert not [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
 async def test_a_count_the_deadline_cuts_leaves_no_kept_and_no_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -506,9 +568,42 @@ async def test_the_kept_sets_are_read_once_per_mark_and_refused_past_one_read(
 
     monkeypatch.setattr(grant_cache, "mark", lambda org, kind: 1)
     found = [{"namespace": "eng~derived", "label_set_id": i} for i in (3, 4, 5)]
-    with pytest.raises(namespace_labels.LabelStateUnavailable):
+    with pytest.raises(namespace_labels.LabelSetsPastBound):
         await namespace_labels.kept_sets(ORG, "ana")
     assert len(reads) == 3
+
+
+async def test_a_drop_of_one_orgs_kept_sets_keeps_what_another_org_reads_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new label set drops this process's kept sets of its own org alone: a read of
+    another org that ran across the drop is kept, and the org's own read is not."""
+    both, release = asyncio.Event(), asyncio.Event()
+    reads: list[str] = []
+
+    class _Client:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], *, settings: Any = None
+        ) -> list[dict[str, Any]]:
+            reads.append(params["org"])
+            if len(reads) == 2:
+                both.set()
+            await release.wait()
+            return [{"namespace": "eng~derived", "label_set_id": 3}]
+
+    monkeypatch.setattr(ch, "get_client", _Client)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+
+    other = asyncio.create_task(namespace_labels.kept_sets("globex", "ana"))
+    own = asyncio.create_task(namespace_labels.kept_sets(ORG, "ana"))
+    await both.wait()
+    namespace_labels.drop_shadow_sets(ORG, "eng~derived")
+    release.set()
+    await asyncio.gather(other, own)
+
+    await namespace_labels.kept_sets("globex", "ana")
+    await namespace_labels.kept_sets(ORG, "ana")
+    assert reads == ["globex", ORG, ORG]
 
 
 # --- the statements on clickhouse-local ------------------------------------------------

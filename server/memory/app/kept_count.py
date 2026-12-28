@@ -13,17 +13,20 @@ one a later version superseded, is not served. The scope loads and checks the se
 a memo of its own (`namespace_labels.items_memo_apart`), so the count neither spends the
 item rows the request's other reads load nor depends on how many they loaded first.
 
-A count short of what the person reads is never answered: where a target's grant could not
-be verified, the scope could not read its shadows' label sets whole (`shadows_unread`,
-`capped`), a kept set's items were not all checked (`items_unchecked`: past the item rows
-one request loads, unread, or an item's check unverified), or a shadow holds more of the
-person's sets than one item check takes (`label_scope.SHADOW_IDS_BOUND_MAX`) in a target the
-caller reads, the count raises and the pack answers no `kept`.
+A count short of what the person reads is never answered. Where a target's grant, or a check
+the scope needed, could not be verified, the scope could not read its shadows' label sets
+whole (`shadows_unread`, `capped`), or a kept set's items were not all checked
+(`items_unchecked`: past the item rows one request loads, or unread), the count raises
+`LabelStateUnavailable` and the pack answers no `kept`. Past a bound on the person's sets it
+raises `LabelSetsPastBound`, as it will again until fewer sets hold the person's entry: more
+of them than one read loads (`namespace_labels.SETS_READ_MAX`), or more in the shadow of a
+target the caller reads than one item check takes (`label_scope.SHADOW_IDS_BOUND_MAX`).
 
 The count serves no row: none of what its scope lets in is noted as served, so the run's
 record of the request's reads takes none of it, its item checks mark no mirrored read and
-leave the request's own per-item count as it was (`per_item_scope.checking_rows`), and the
-count names no item and no row. A request read for
+leave the request's own per-item count as it was (`per_item_scope.checking_rows`), a check
+it could not verify is heard by the count alone (`fail_closed.noting_unverified`), so the
+request's answer stays verified, and the count names no item and no row. A request read for
 an audience counts none, since a kept row is read by its person alone.
 """
 
@@ -33,7 +36,7 @@ from collections.abc import Collection
 from typing import Final
 from urllib.parse import urlencode
 
-from server.auth import authz, namespace_labels, reach
+from server.auth import authz, fail_closed, namespace_labels, reach
 from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.background import bounded_gather
 from server.knowledge.app import item_check
@@ -46,13 +49,15 @@ from server.memory.store import reads
 KEPT_COUNT_MAX: Final = 10_000
 
 _SHORT = "The rows kept in the person's own scope could not all be counted."
+_PAST = "A namespace holds more label sets of the person's kept rows than one count checks."
 
 
 async def kept_count(org: str) -> KeptCount:
     """The caller's person's kept rows in `org` that the caller still reads, at most
     `KEPT_COUNT_MAX` (`capped` once it stopped there), with the dashboard page that lists
     them. 0 for a request that reads as no person or for an audience. Raises
-    `LabelStateUnavailable` where the count would be short, and what a read raises."""
+    `LabelStateUnavailable` where the count would be short (`LabelSetsPastBound` past a
+    bound on the person's sets), and what a read raises."""
     person = labels.request_person()
     if not person or reach.narrowed():
         return KeptCount(link=_link(()))
@@ -68,15 +73,22 @@ async def kept_count(org: str) -> KeptCount:
     if not sets:
         return KeptCount(link=_link(()))
     if any(len(ids) > label_scope.SHADOW_IDS_BOUND_MAX for ids in sets.values()):
-        raise namespace_labels.LabelStateUnavailable(_SHORT)
+        raise namespace_labels.LabelSetsPastBound(_PAST)
     checked = frozenset((shadow, i) for shadow, ids in sets.items() for i in ids)
     with (
         request_work.uncollected(),
         per_item_scope.checking_rows(checked, serves=False),
         namespace_labels.items_memo_apart(),
     ):
-        scope = await label_scope.scope(org, sorted(readable))
-    if scope.shadows_unread or scope.items_unchecked or not scope.capped.isdisjoint(sets):
+        scope, unverified = await fail_closed.noting_unverified(
+            label_scope.scope(org, sorted(readable)), apart=True
+        )
+    if (
+        unverified
+        or scope.shadows_unread
+        or scope.items_unchecked
+        or not scope.capped.isdisjoint(sets)
+    ):
         raise namespace_labels.LabelStateUnavailable(_SHORT)
     admitted = {s: ids.intersection(scope.shadows.get(s, ())) for s, ids in sets.items()}
     counted = await reads.set_row_counts(org, admitted, label=scope, cap=KEPT_COUNT_MAX)

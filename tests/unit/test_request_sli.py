@@ -1515,6 +1515,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/decision_trust.py", "_reads", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
+        # (the session start's count of the person's kept rows: a target whose grant cannot
+        # be read leaves no `kept`, `context.pack: kept_dropped`, and the pack whole)
+        ("server/memory/app/kept_count.py", "kept_count", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
         # A label set that names a namespace whose grant cannot be read hides the derived

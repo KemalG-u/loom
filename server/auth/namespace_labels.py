@@ -166,6 +166,11 @@ class LabelStateUnavailable(BackendUnavailableError):
         )
 
 
+class LabelSetsPastBound(LabelStateUnavailable):
+    """503: more label sets hold what a read asks for than it takes. Unlike a read that
+    failed, the same read refuses again until fewer sets hold it."""
+
+
 class LabelWithheld(reach.AudienceWithheld):
     """The caller reads every namespace of a namespace's default label and the request's
     audience does not read one: refused as an audience cut, the namespace counted as
@@ -1106,11 +1111,14 @@ _shadow_sets: TtlCache[tuple[str, str, int], ShadowSets] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.label_sets", maxsize=20_000
 )
 # The ids of the label sets holding a person's kept entry, by shadow, as `kept_sets` read
-# them, keyed by (org, person) and the org's mark of `SETS`, and dropped with a shadow's
-# sets (`drop_shadow_sets`), as `_shadow_sets` is.
-_kept_sets: TtlCache[tuple[str, str, int], Mapping[str, frozenset[int]]] = TtlCache(
+# them, keyed by (org, person), the org's mark of `SETS` and how often this process dropped
+# the org's copies with a shadow's sets (`drop_shadow_sets`, `_kept_drops`): a drop gives
+# every person of the org a new key at once, and a read that ran across it keeps its answer
+# under a key no later read asks for.
+_kept_sets: TtlCache[tuple[str, str, int, int], Mapping[str, frozenset[int]]] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.kept_sets", maxsize=20_000
 )
+_kept_drops: dict[str, int] = {}
 # not a setting: the label sets one read loads; past it a shadow is capped
 SETS_READ_MAX: Final = 50_000
 # not a setting: how often the line saying a read stopped short is logged again
@@ -1319,7 +1327,7 @@ def drop_shadow_sets(org: str, shadow: str) -> None:
     # Both copies are keyed by the org's mark, which moves only once this process's poll or
     # listener hears the change: until then the write's own process, and one whose read
     # missed a set another process added, would still answer from them.
-    _kept_sets.pop_where(lambda key, _held: key[0] == org)
+    _kept_drops[org] = _kept_drops.get(org, 0) + 1
 
 
 async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]:
@@ -1622,12 +1630,11 @@ async def kept_sets(org: str, person: str) -> Mapping[str, frozenset[int]]:
     """The ids of the org's live label sets whose entries hold `person`'s kept entry
     (`label_scope.kept_entry`), by shadow: this process's copy, or one read of the org's
     sets (from Postgres under its authority). Whether the request still reads any of them
-    is its scope's to say. Raises `LabelStateUnavailable` when the person's sets are more
+    is its scope's to say. Raises `LabelSetsPastBound` when the person's sets are more
     than one read loads (`SETS_READ_MAX`), and what the read raises."""
-    key = (org, person, grant_cache.mark(org, SETS))
+    key = (org, person, grant_cache.mark(org, SETS), _kept_drops.get(org, 0))
     if (held := _kept_sets.get(key)) is not None:
         return held
-    generation = _kept_sets.generation
     entry = label_scope.kept_entry(person)
     if pg.enabled():
         rows = await pg.fetch_rows(_SETS_HOLDING_PG, org, entry, SETS_READ_MAX + 1)
@@ -1640,12 +1647,12 @@ async def kept_sets(org: str, person: str) -> Mapping[str, frozenset[int]]:
                 settings=ch.decision_settings(),
             )
     if len(rows) > SETS_READ_MAX:
-        raise LabelStateUnavailable("More label sets hold the kept entry than one read loads.")
+        raise LabelSetsPastBound("More label sets hold the kept entry than one read loads.")
     out: dict[str, set[int]] = {}
     for r in rows:
         out.setdefault(str(r["namespace"]), set()).add(set_ids.u64(int(r["label_set_id"])))
     found = MappingProxyType({shadow: frozenset(ids) for shadow, ids in out.items()})
-    _kept_sets.put(key, found, generation=generation)
+    _kept_sets.put(key, found)
     return found
 
 

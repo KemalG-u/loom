@@ -22,7 +22,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.auth import reach
+from server.auth import namespace_labels, reach
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
@@ -3066,9 +3066,15 @@ _KEPT = "kept"
 async def _pack_kept(st: _PackState) -> None:
     """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
     fails or runs past `_START_READ_TIMEOUT_S` is noted and leaves no count, as one the
-    deadline cuts does, and none is named in the pack's cut."""
-    async with asyncio.timeout(_START_READ_TIMEOUT_S):
-        st.kept = await kept_count(st.input.org)
+    deadline cuts does, and none is named in the pack's cut. One past a bound on the
+    person's label sets refuses again at each of their session starts: it is noted all the
+    same, and logged at debug rather than warned of each time."""
+    try:
+        async with asyncio.timeout(_START_READ_TIMEOUT_S):
+            st.kept = await kept_count(st.input.org)
+    except namespace_labels.LabelSetsPastBound as error:
+        degradations.partial("context.pack", f"{_KEPT}_dropped", error)
+        log.debug("context.pack: kept count refused: %s", error)
 
 
 # The sections a pack runs, in `_section_work`'s order: the order of its coverage legs. No

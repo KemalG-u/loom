@@ -104,6 +104,7 @@ export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), d
  *  `attentionSlot` asks for the user's out-of-date memories, which this hook
  *  prints in slot 1 of the attention section, and lets the server take them
  *  out of the pack's sections; false where the section has no room for them.
+ *  `keptCount` asks for the count of the person's kept rows (keptLine).
  *  The pack also returns the team vocabulary's manifest, which the prompt and file
  *  hooks match with (lib/vocabulary.mjs); with the vocabulary off it serves no
  *  vocabulary at all, its startup index included. */
@@ -118,6 +119,7 @@ export function startPackBody(
     recallAhead = false,
     endedSince = 0,
     attentionSlot = true,
+    keptCount = true,
   } = {},
 ) {
   const sessionId = payload.session_id || "";
@@ -147,8 +149,7 @@ export function startPackBody(
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
     ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
     attention_slot: attentionSlot,
-    // The person's kept rows, counted (keptLine).
-    kept_count: true,
+    ...(keptCount ? { kept_count: true } : {}),
     ...(vocabularyMode(env) === "off" ? { include_vocabulary: false } : { vocabulary_manifest: true }),
   };
   if (wantsRuns(env)) {

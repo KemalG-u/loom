@@ -1561,7 +1561,8 @@ def shadow_removals_and(
     }
     terms = []
     if unheld:
-        # A shadow with no entries is at index 0, whose element is the empty array.
+        # A shadow with no unheld entries is not in the shadows' array: `indexOf` answers
+        # 0, and `arrayElement` answers an empty array for an index out of range.
         params[f"{prefix}_s"], params[f"{prefix}_u"] = list(unheld), list(unheld.values())
         terms.append(
             f"NOT hasAny(reach_removed, arrayElement({{{prefix}_u:Array(Array(String))}},"
