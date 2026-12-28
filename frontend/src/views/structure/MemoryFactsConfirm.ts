@@ -36,8 +36,7 @@ export async function memoryFactsConfirmed(
     if (org) checking(false);
   }
   // The consequence names each spelling the change starts reading, and from which end.
-  if (org)
-    return confirmReach(e.name, check.reach, "use_for_memory_facts", words.namespace, { lead: check.consequence });
+  if (org) return confirmReach(e.name, check, "use_for_memory_facts", words.namespace);
   return confirmAction({
     title: docsText("ui.structure.memory_facts_title", words),
     message: check.consequence,

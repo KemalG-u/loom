@@ -45,7 +45,6 @@ import {
   type OntologyList,
   type OntologyPlan,
   type OntologyStatus,
-  type Reach,
   type ProfileSchema,
   type RecordConflict,
   type RecordSchema,
@@ -86,7 +85,7 @@ import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
 import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
-import { confirmPlanReach, reachConfirmed } from "./structure/ReachConfirm";
+import { confirmPlanReach, type DryRun, reachConfirmed } from "./structure/ReachConfirm";
 import { movedWords } from "./structure/MovedNotice";
 import { OrgChangeDialog, keepCopy } from "./structure/OrgChangeDialog";
 import { OrgNotice } from "./structure/OrgNotice";
@@ -1607,9 +1606,7 @@ function Vocabulary({
         const back = undoOf(action, answer.previous, orgScope);
         if (!back) return null;
         // A follow's copy is registered again; any other state is the action `back`.
-        const send = (
-          dryRun: boolean,
-        ): Promise<{ entry?: OntologyEntry | null; reach?: Reach | null; consequence?: string }> =>
+        const send = (dryRun: boolean): Promise<DryRun & { entry?: OntologyEntry | null }> =>
           back === "copy"
             ? registerOntologyTerm(identity, answer.entry, copyFields(answer.previous), { dryRun })
             : setInherited(identity, answer.entry, back, { dryRun });

@@ -278,6 +278,9 @@ class OrgRegisterOntologyOutput(_OrgLayerEcho, NamespaceRegisterOntologyOutput):
 class OrgSetInheritedOntologyOutput(_OrgLayerEcho, NamespaceSetInheritedOntologyOutput):
     # The term as org.list_ontology serves it after the change (with dry_run, as it would).
     entry: _OntologyEntry
+    # What the change does, in one sentence, with no count of stored facts: those are each
+    # namespace's, and reach names the namespaces that follow the change.
+    consequence: str
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None
 
