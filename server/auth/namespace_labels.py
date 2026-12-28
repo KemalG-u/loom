@@ -1399,15 +1399,14 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     `own` and the reads of `own_only` sets serve. The documents of the rows it leaves out
     are `left_out`: the items a limit refuses, and under `own` (`label_scope.request_mode`)
     for a request that serves items, the items of the `per_item` sets, whose other writers'
-    rows it leaves out. A set that carries items and was refused without a check of every
-    item makes the scope `items_unchecked`. Under a `none` mode, a ceiling's or the
-    request's rows, and under the request's `none` items, where the check admits no item
-    (`source_access.prepare` serves no copy), unless it serves its own rows, no item is
-    checked and no such set is read, so no bound or failure of the check marks a count
-    incomplete. A shadow whose sets one read could not load whole is `capped`, and a
-    statement judges its sets in SQL by what the request holds of the namespaces the loaded
-    sets name (`admit`); under the Postgres authority no statement can read the sets, so a
-    scope holds no `admit` and a term binds the readable ids it holds. A person entry is held by whom the request reads
+    rows it leaves out. Under a `none` mode, a ceiling's or the request's rows, and under
+    the request's `none` items, where the check admits no item (`source_access.prepare`
+    serves no copy), unless it serves its own rows, no item is checked and no such set is
+    read, so no bound or failure of the check marks a count incomplete. A shadow whose sets
+    one read could not load whole is `capped`, and a statement judges its sets in SQL by
+    what the request holds of the namespaces the loaded sets name (`admit`); under the
+    Postgres authority no statement can read the sets, so a scope holds no `admit` and a
+    term binds the readable ids it holds. A person entry is held by whom the request reads
     as. A set that names a namespace the caller reads and the audience does not
     (`_admission`), or a person entry the caller holds and the audience hides, costs rows
     no read counts (`uncounted`). Label state that cannot be read serves no shadow row, and
@@ -1416,7 +1415,9 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     kept. The kept person entries the readable sets carry, those read on the reader's own
     rows alone included, are noted in `kept_person_entries`. Under the `admitted`
     mode, with the request's items admitted, a shadow's rows that an open publication
-    request naming the caller lets it read are `requested` (`_requested`).
+    request naming the caller lets it read are `requested` (`_requested`). A set that
+    carries items and was refused without a check of every item makes the scope
+    `items_unchecked`.
     `check_items` checks the sets that carry items whatever the mode, for a caller that
     reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
     with no shadow read."""

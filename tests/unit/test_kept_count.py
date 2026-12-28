@@ -81,8 +81,11 @@ class _Reads:
         self.scopes.append((org, key))
         self.bound.append(per_item_scope.current())
         self.memos.append(namespace_labels._memo())
-        # The installed loader notes what it admits for the run's record of the reads.
+        # The installed loader notes what it admits for the run's record of the reads, and
+        # a capped shadow's rows as left out uncounted.
         request_work.note_admitted(self.admitted, {})
+        if self.capped:
+            per_item_scope.note_uncounted()
         return label_scope.LabelScope(
             targets=key,
             shadows=self.admitted,
@@ -263,6 +266,8 @@ async def test_a_count_that_would_be_short_raises(
 async def test_a_capped_shadow_holding_none_of_the_sets_leaves_the_count_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The count is answered, and what its scope noted of the capped shadow leaves the
+    request's own per-item count whole."""
     _Reads(
         monkeypatch,
         sets={"eng~derived": frozenset({3})},
@@ -271,7 +276,9 @@ async def test_a_capped_shadow_holding_none_of_the_sets_leaves_the_count_whole(
         live={"eng~derived": 1},
     )
 
-    assert (await kept_count.kept_count(ORG)).count == 1
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True)):
+        assert (await kept_count.kept_count(ORG)).count == 1
+        assert not per_item_scope.uncounted()
 
 
 @pytest.mark.parametrize("narrowed", [False, True])

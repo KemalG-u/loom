@@ -21,8 +21,9 @@ person's sets than one item check takes (`label_scope.SHADOW_IDS_BOUND_MAX`) in 
 caller reads, the count raises and the pack answers no `kept`.
 
 The count serves no row: none of what its scope lets in is noted as served, so the run's
-record of the request's reads takes none of it, its item checks mark no mirrored read
-(`per_item_scope.checking_rows`), and the count names no item and no row. A request read for
+record of the request's reads takes none of it, its item checks mark no mirrored read and
+leave the request's own per-item count as it was (`per_item_scope.checking_rows`), and the
+count names no item and no row. A request read for
 an audience counts none, since a kept row is read by its person alone.
 """
 
